@@ -214,8 +214,9 @@ def analyze_coin(symbol, btc_trend, btc_volatile):
 
         rsi = c1h['rsi']
         if not is_crash:
-            if direction == "LONG" and not (55 <= rsi <= 75): return None
-            if direction == "SHORT" and not (20 <= rsi <= 45): return None
+            # LOOSENED: LONG 55-75 -> 50-78, SHORT 20-45 -> 18-48
+            if direction == "LONG" and not (50 <= rsi <= 78): return None
+            if direction == "SHORT" and not (18 <= rsi <= 48): return None
             if direction == "LONG" and not (c1h['macd'] > c1h['macd_signal'] and c1h['macd_hist'] > 0): return None
             if direction == "SHORT" and not (c1h['macd'] < c1h['macd_signal'] and c1h['macd_hist'] < 0): return None
         else:
@@ -223,7 +224,8 @@ def analyze_coin(symbol, btc_trend, btc_volatile):
             if direction == "SHORT" and not (c1h['macd_hist'] < 0): return None
 
         vol_ratio = c1h['volume'] / c1h['vol_avg'] if c1h['vol_avg'] else 0
-        if vol_ratio < 1.3: return None
+        # LOOSENED: 1.3 -> 1.15
+        if vol_ratio < 1.15: return None
 
         # === NEW v2.7: CRASH MUST HAVE VOLUME ===
         if is_crash and vol_ratio < 1.8:
@@ -251,7 +253,8 @@ def analyze_coin(symbol, btc_trend, btc_volatile):
             if direction == "LONG" and 60 <= rsi <= 70: score += 5
             if direction == "SHORT" and 25 <= rsi <= 40: score += 5
             if score > 100: score = 100
-            if score < 90: return None
+            # LOOSENED: 90 -> 85
+            if score < 85: return None
 
         # === NEW v2.7: LEVERAGE CAPPED AT 10x ===
         if is_crash:
