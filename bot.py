@@ -27,6 +27,33 @@ def send_telegram(msg):
 # --- EXCHANGE - OKX LOCKED ---
 exchange = ccxt.okx({'enableRateLimit': True})
 
+# === NEW: NEW LISTING DETECTION - OKX ONLY ===
+def get_new_listings(hours=48):
+    try:
+        url = "https://www.okx.com/api/v5/public/instruments?instType=SPOT"
+        r = requests.get(url, timeout=15)
+        data = r.json().get('data', [])
+        now_ms = int(time.time() * 1000)
+        cutoff_ms = now_ms - (hours * 3600 * 1000)
+        new_coins = set()
+        for inst in data:
+            try:
+                list_time = int(inst.get('listTime') or 0)
+                if list_time >= cutoff_ms:
+                    base = inst.get('baseCcy', '')
+                    quote = inst.get('quoteCcy', '')
+                    if quote == 'USDT' and base:
+                        symbol = f"{base}/USDT"
+                        new_coins.add(symbol)
+            except:
+                continue
+        print(f"New Listings (last {hours}h): {sorted(new_coins)}")
+        return new_coins
+    except Exception as e:
+        print(f"New Listing fetch error: {e}")
+        return set()
+# === END NEW LISTING ===
+
 def get_ohlcv(symbol, timeframe, limit=120):
     try:
         ohlcv = exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
@@ -264,6 +291,13 @@ def main():
         print(f"Ticker error: {e}")
         top_coins = ['BTC/USDT','ETH/USDT','SOL/USDT','XRP/USDT','DOGE/USDT']
 
+    # === NEW: ADD NEW LISTINGS TO SCAN LIST ===
+    new_listings = get_new_listings(hours=48)
+    for sym in new_listings:
+        if sym not in top_coins:
+            top_coins.append(sym)
+    # === END NEW ===
+
     signals = []
     for sym in top_coins:
         if sym == 'BTC/USDT': continue
@@ -278,7 +312,8 @@ def main():
     if signals:
         for s in signals:
             crash_tag = " 🔥 CRASH" if s.get('is_crash') else ""
-            msg = f"""🚀 SIGNAL {s['direction']} {s['symbol']}{crash_tag}
+            new_tag = " 🆕 NEW LISTING" if s['symbol'] in new_listings else ""
+            msg = f"""🚀 SIGNAL {s['direction']} {s['symbol']}{crash_tag}{new_tag}
 
 💰 Entry: {s['price']:.6f}
 🛑 SL: {s['sl']:.6f}
