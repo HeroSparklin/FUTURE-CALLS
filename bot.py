@@ -111,14 +111,14 @@ def check_orderbook(symbol, price):
 
 def get_btc_trend():
     try:
-        df_1h_raw = get_ohlcv('BTC/USDT', '1h', 120)
+        df_1h_raw = get_ohlcv('BTC/USDT', '1h', 250)
         if df_1h_raw is None or len(df_1h_raw) < 50:
             return "NORMAL", False, 0
         df_1h = calc_indicators(df_1h_raw)
         if df_1h is None or len(df_1h) < 50:
             return "NORMAL", False, 0
         last = df_1h.iloc[-1]
-        df_4h_raw = get_ohlcv('BTC/USDT', '4h', 50)
+        df_4h_raw = get_ohlcv('BTC/USDT', '4h', 250)
         if df_4h_raw is None:
             return "BULLISH" if last['ema7'] > last['ema25'] else "NORMAL", False, 0
         df_4h = calc_indicators(df_4h_raw)
@@ -160,9 +160,9 @@ def analyze_coin(symbol, btc_trend, btc_volatile):
         if abs(change_24h) < 3:
             return None
 
-        df_5m = calc_indicators(get_ohlcv(symbol, '5m', 120))
-        df_15m = calc_indicators(get_ohlcv(symbol, '15m', 120))
-        df_1h = calc_indicators(get_ohlcv(symbol, '1h', 120))
+        df_5m = calc_indicators(get_ohlcv(symbol, '5m', 250))
+        df_15m = calc_indicators(get_ohlcv(symbol, '15m', 250))
+        df_1h = calc_indicators(get_ohlcv(symbol, '1h', 250))
         if df_5m is None or df_15m is None or df_1h is None:
             return None
 
