@@ -24,21 +24,30 @@ def send_telegram(msg):
     except Exception as e:
         print(f"Telegram error: {e}")
 
-# --- EXCHANGE - OKX LOCKED - FUTURES ONLY ---
+# --- EXCHANGE - OKX FUTURES FOR MOST, BYBIT FUTURES FOR EVAA / EVA / QNT ---
 exchange = ccxt.okx({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
+exchange_bybit = ccxt.bybit({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
+
+# These 3 are NOT on OKX, so use Bybit for them only
+BYBIT_ONLY_COINS = ['EVAA/USDT', 'EVA/USDT', 'QNT/USDT']
+
+def get_exchange_for(symbol):
+    if symbol in BYBIT_ONLY_COINS:
+        return exchange_bybit
+    return exchange
 
 # === PRIORITY COINS - FUTURES - ALWAYS SCANNED ===
 PRIORITY_COINS = [
-    'EVAA/USDT', 'EVA/USDT',
+    'EVAA/USDT', 'EVA/USDT', 'QNT/USDT',
     'ZETA/USDT', 'STRK/USDT', 'ALGO/USDT', 'ENA/USDT', 'NEAR/USDT',
-    'QNT/USDT', 'HYPE/USDT', 'TRX/USDT', 'SUI/USDT', 'APT/USDT',
+    'HYPE/USDT', 'TRX/USDT', 'SUI/USDT', 'APT/USDT',
     'OP/USDT', 'ARB/USDT', 'SEI/USDT', 'INJ/USDT', 'TAO/USDT',
     'WIF/USDT', 'BONK/USDT', 'FLOKI/USDT', 'PEPE/USDT', 'XLM/USDT',
     'HBAR/USDT', 'AVAX/USDT', 'LINK/USDT', 'DOT/USDT', 'ATOM/USDT',
     'FIL/USDT', 'RENDER/USDT', 'STX/USDT', 'LDO/USDT', 'ONDO/USDT',
-    'ETH/USDT', 'SOL/USDT', 'XRP/USDT', 'DOGE/USDT', 'BNBUSDT',
+    'ETH/USDT', 'SOL/USDT', 'XRP/USDT', 'DOGE/USDT', 'BNB/USDT',
     'ADA/USDT', 'LTC/USDT', 'BCH/USDT', 'UNI/USDT', 'SHIB/USDT',
-    'PENGU/USDT', 'VIRTUAL/USDT', 'KAITO/USDT', 'AIA/USDT', 'XPL/USDT',
+    'PENGU/USDT', 'VIRTUAL/USDT', 'KAITO/USDT', 'XPL/USDT',
     'ASTER/USDT', 'PONS/USDT', 'KAT/USDT', 'STRN/USDT', 'FET/USDT',
     'IOTA/USDT', 'WET/USDT', 'CP/USDT', 'ALLO/USDT', 'AERO/USDT',
     'MOVE/USDT', 'ME/USDT', 'GOAT/USDT', 'PNUT/USDT', 'ACT/USDT'
@@ -74,7 +83,8 @@ def get_new_listings(hours=48):
 
 def get_ohlcv(symbol, timeframe, limit=120):
     try:
-        ohlcv = exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+        ex = get_exchange_for(symbol)
+        ohlcv = ex.fetch_ohlcv(symbol, timeframe, limit=limit)
         if not ohlcv:
             return None
         df = pd.DataFrame(ohlcv, columns=['ts','open','high','low','close','volume'])
@@ -111,7 +121,8 @@ def calc_indicators(df):
 # === NEW v2.7: ORDER BOOK DEPTH CHECK ===
 def check_orderbook(symbol, price):
     try:
-        ob = exchange.fetch_order_book(symbol, limit=20)
+        ex = get_exchange_for(symbol)
+        ob = ex.fetch_order_book(symbol, limit=20)
         bid_depth = sum([p * q for p, q in ob['bids'] if p >= price * 0.99])
         ask_depth = sum([p * q for p, q in ob['asks'] if p <= price * 1.01])
         total = bid_depth + ask_depth
@@ -159,7 +170,8 @@ def get_btc_trend():
 
 def analyze_coin(symbol, btc_trend, btc_volatile, btc_change=0):
     try:
-        ticker = exchange.fetch_ticker(symbol)
+        ex = get_exchange_for(symbol)
+        ticker = ex.fetch_ticker(symbol)
         spread = ((ticker['ask'] - ticker['bid']) / ticker['bid']) * 100 if ticker['bid'] else 999
         if spread > 0.15:
             print(f"{symbol} REJECT spread {spread:.3f}%")
