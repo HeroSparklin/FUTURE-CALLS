@@ -24,10 +24,10 @@ def send_telegram(msg):
     except Exception as e:
         print(f"Telegram error: {e}")
 
-# --- EXCHANGE - OKX LOCKED ---
-exchange = ccxt.okx({'enableRateLimit': True})
+# --- EXCHANGE - OKX LOCKED - FUTURES ONLY ---
+exchange = ccxt.okx({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
 
-# === CHANGE 1: PRIORITY COINS - ALWAYS SCANNED EVEN IF NOT IN TOP 80 ===
+# === PRIORITY COINS - FUTURES - ALWAYS SCANNED ===
 PRIORITY_COINS = [
     'EVAA/USDT', 'EVA/USDT',
     'ZETA/USDT', 'STRK/USDT', 'ALGO/USDT', 'ENA/USDT', 'NEAR/USDT',
@@ -35,7 +35,13 @@ PRIORITY_COINS = [
     'OP/USDT', 'ARB/USDT', 'SEI/USDT', 'INJ/USDT', 'TAO/USDT',
     'WIF/USDT', 'BONK/USDT', 'FLOKI/USDT', 'PEPE/USDT', 'XLM/USDT',
     'HBAR/USDT', 'AVAX/USDT', 'LINK/USDT', 'DOT/USDT', 'ATOM/USDT',
-    'FIL/USDT', 'RNDR/USDT', 'STX/USDT', 'LDO/USDT', 'ONDO/USDT'
+    'FIL/USDT', 'RENDER/USDT', 'STX/USDT', 'LDO/USDT', 'ONDO/USDT',
+    'ETH/USDT', 'SOL/USDT', 'XRP/USDT', 'DOGE/USDT', 'BNBUSDT',
+    'ADA/USDT', 'LTC/USDT', 'BCH/USDT', 'UNI/USDT', 'SHIB/USDT',
+    'PENGU/USDT', 'VIRTUAL/USDT', 'KAITO/USDT', 'AIA/USDT', 'XPL/USDT',
+    'ASTER/USDT', 'PONS/USDT', 'KAT/USDT', 'STRN/USDT', 'FET/USDT',
+    'IOTA/USDT', 'WET/USDT', 'CP/USDT', 'ALLO/USDT', 'AERO/USDT',
+    'MOVE/USDT', 'ME/USDT', 'GOAT/USDT', 'PNUT/USDT', 'ACT/USDT'
 ]
 # === END PRIORITY COINS ===
 
@@ -226,7 +232,7 @@ def analyze_coin(symbol, btc_trend, btc_volatile, btc_change=0):
         if is_crash and vol_ratio < 1.8:
             print(f"{symbol} REJECT crash no volume Vol {vol_ratio:.2f}x < 1.8x")
             return None
-        # === CHANGE 2: SMART BTC FILTER ===
+        # === SMART BTC FILTER ===
         divergence = change_24h - btc_change
         if abs(divergence) > 5.0:
             print(f"{symbol} SMART BTC: Decoupled Div {divergence:.1f}% - Ignoring BTC {btc_trend}")
