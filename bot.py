@@ -107,12 +107,12 @@ def calc_indicators(df):
     except:
         return None
 
-# === NEW v2.7: ORDER BOOK DEPTH CHECK ===
+# === FIXED: ORDER BOOK DEPTH CHECK - handles OKX 3/4-value entries ===
 def check_orderbook(symbol, price):
     try:
         ob = exchange.fetch_order_book(symbol, limit=20)
-        bid_depth = sum([p * q for p, q in ob['bids'] if p >= price * 0.99])
-        ask_depth = sum([p * q for p, q in ob['asks'] if p <= price * 1.01])
+        bid_depth = sum([b[0] * b[1] for b in ob['bids'] if b[0] >= price * 0.99])
+        ask_depth = sum([a[0] * a[1] for a in ob['asks'] if a[0] <= price * 1.01])
         total = bid_depth + ask_depth
         print(f"{symbol} OB Bid ${bid_depth:,.0f} Ask ${ask_depth:,.0f} Total ${total:,.0f}")
         if bid_depth < 50000 or ask_depth < 50000:
