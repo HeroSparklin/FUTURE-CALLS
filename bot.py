@@ -27,6 +27,18 @@ def send_telegram(msg):
 # --- EXCHANGE - OKX LOCKED ---
 exchange = ccxt.okx({'enableRateLimit': True})
 
+# === CHANGE 1: PRIORITY COINS - ALWAYS SCANNED EVEN IF NOT IN TOP 80 ===
+PRIORITY_COINS = [
+    'EVAA/USDT', 'EVA/USDT',
+    'ZETA/USDT', 'STRK/USDT', 'ALGO/USDT', 'ENA/USDT', 'NEAR/USDT',
+    'QNT/USDT', 'HYPE/USDT', 'TRX/USDT', 'SUI/USDT', 'APT/USDT',
+    'OP/USDT', 'ARB/USDT', 'SEI/USDT', 'INJ/USDT', 'TAO/USDT',
+    'WIF/USDT', 'BONK/USDT', 'FLOKI/USDT', 'PEPE/USDT', 'XLM/USDT',
+    'HBAR/USDT', 'AVAX/USDT', 'LINK/USDT', 'DOT/USDT', 'ATOM/USDT',
+    'FIL/USDT', 'RNDR/USDT', 'STX/USDT', 'LDO/USDT', 'ONDO/USDT'
+]
+# === END PRIORITY COINS ===
+
 # === NEW: NEW LISTING DETECTION - OKX ONLY ===
 def get_new_listings(hours=48):
     try:
@@ -139,15 +151,13 @@ def get_btc_trend():
         print(f"BTC trend error: {e}")
         return "NORMAL", False, 0
 
-def analyze_coin(symbol, btc_trend, btc_volatile):
+def analyze_coin(symbol, btc_trend, btc_volatile, btc_change=0):
     try:
         ticker = exchange.fetch_ticker(symbol)
         spread = ((ticker['ask'] - ticker['bid']) / ticker['bid']) * 100 if ticker['bid'] else 999
         if spread > 0.15:
             print(f"{symbol} REJECT spread {spread:.3f}%")
             return None
-
-        # === NEW v2.7: VOLUME FILTER ===
         qv = ticker.get('quoteVolume') or 0
         bv = ticker.get('baseVolume') or 0
         price_t = ticker.get('last') or ticker.get('close') or 0
@@ -155,33 +165,27 @@ def analyze_coin(symbol, btc_trend, btc_volatile):
         if vol_usd < 1000000:
             print(f"{symbol} REJECT vol ${vol_usd:,.0f} < $1M")
             return None
-
         change_24h = ticker['percentage'] if ticker['percentage'] else 0
         if abs(change_24h) < 3:
             return None
-
         df_5m = calc_indicators(get_ohlcv(symbol, '5m', 250))
         df_15m = calc_indicators(get_ohlcv(symbol, '15m', 250))
         df_1h = calc_indicators(get_ohlcv(symbol, '1h', 250))
         if df_5m is None or df_15m is None or df_1h is None:
             return None
-
         c1h = df_1h.iloc[-1]
         momentum = ((c1h['close'] - df_1h.iloc[-2]['close']) / df_1h.iloc[-2]['close']) * 100
         if abs(momentum) < 0.5:
             return None
-
         is_crash_short = change_24h <= -12 or momentum <= -3.0
         is_crash_long = change_24h >= 12 or momentum >= 3.0
         is_crash = is_crash_short or is_crash_long
         if is_crash:
             print(f"{symbol} CRASH MODE ON: 24h {change_24h:.1f}% Mom {momentum:.2f}%")
-
         ema_dist = abs((c1h['close'] - c1h['ema7']) / c1h['ema7']) * 100
         if not is_crash and ema_dist > 3.5:
             print(f"{symbol} REJECT ema_dist {ema_dist:.2f}%")
             return None
-
         long_stack = c1h['ema7'] > c1h['ema25'] > c1h['ema99']
         short_stack = c1h['ema7'] < c1h['ema25'] < c1h['ema99']
         direction = None
@@ -196,14 +200,11 @@ def analyze_coin(symbol, btc_trend, btc_volatile):
                 else: return None
             else:
                 return None
-
         if is_crash_short: direction = "SHORT"
         if is_crash_long: direction = "LONG"
-
         def tf_dir(df):
             last = df.iloc[-1]
             return "LONG" if last['ema7'] > last['ema25'] else "SHORT" if last['ema7'] < last['ema25'] else None
-
         if is_crash:
             if tf_dir(df_15m) != direction or tf_dir(df_1h) != direction:
                 print(f"{symbol} REJECT crash TF 15m/1h mismatch")
@@ -211,10 +212,8 @@ def analyze_coin(symbol, btc_trend, btc_volatile):
         else:
             if tf_dir(df_5m) != direction or tf_dir(df_15m) != direction or tf_dir(df_1h) != direction:
                 return None
-
         rsi = c1h['rsi']
         if not is_crash:
-            # LOOSENED: LONG 55-75 -> 50-78, SHORT 20-45 -> 18-48
             if direction == "LONG" and not (50 <= rsi <= 78): return None
             if direction == "SHORT" and not (18 <= rsi <= 48): return None
             if direction == "LONG" and not (c1h['macd'] > c1h['macd_signal'] and c1h['macd_hist'] > 0): return None
@@ -222,26 +221,25 @@ def analyze_coin(symbol, btc_trend, btc_volatile):
         else:
             if direction == "LONG" and not (c1h['macd_hist'] > 0): return None
             if direction == "SHORT" and not (c1h['macd_hist'] < 0): return None
-
         vol_ratio = c1h['volume'] / c1h['vol_avg'] if c1h['vol_avg'] else 0
-        # LOOSENED: 1.3 -> 1.15
         if vol_ratio < 1.15: return None
-
-        # === NEW v2.7: CRASH MUST HAVE VOLUME ===
         if is_crash and vol_ratio < 1.8:
             print(f"{symbol} REJECT crash no volume Vol {vol_ratio:.2f}x < 1.8x")
             return None
-
-        if not is_crash:
-            if btc_trend == "BEARISH_SLOW_DROP" and direction == "LONG": return None
-            if btc_volatile:
-                if btc_trend == "BULLISH" and direction == "SHORT": return None
-                if btc_trend == "BEARISH" and direction == "LONG": return None
-
-        # === NEW v2.7: ORDER BOOK LAST ===
+        # === CHANGE 2: SMART BTC FILTER ===
+        divergence = change_24h - btc_change
+        if abs(divergence) > 5.0:
+            print(f"{symbol} SMART BTC: Decoupled Div {divergence:.1f}% - Ignoring BTC {btc_trend}")
+            pass
+        else:
+            if not is_crash:
+                if btc_trend == "BEARISH_SLOW_DROP" and direction == "LONG": return None
+                if btc_volatile:
+                    if btc_trend == "BULLISH" and direction == "SHORT": return None
+                    if btc_trend == "BEARISH" and direction == "LONG": return None
+        # === END SMART BTC FILTER ===
         if not check_orderbook(symbol, c1h['close']):
             return None
-
         if is_crash:
             score = 95
         else:
@@ -253,10 +251,7 @@ def analyze_coin(symbol, btc_trend, btc_volatile):
             if direction == "LONG" and 60 <= rsi <= 70: score += 5
             if direction == "SHORT" and 25 <= rsi <= 40: score += 5
             if score > 100: score = 100
-            # LOOSENED: 90 -> 85
             if score < 85: return None
-
-        # === NEW v2.7: LEVERAGE CAPPED AT 10x ===
         if is_crash:
             lev, certainty = 5, "CRASH MODE"
         elif score >= 96:
@@ -265,10 +260,8 @@ def analyze_coin(symbol, btc_trend, btc_volatile):
             lev, certainty = 5, "MEDIUM"
         else:
             lev, certainty = 3, "LOW"
-
         atr, price = c1h['atr'], c1h['close']
         sl, tp = (price - atr*1.5, price + atr*3) if direction == "LONG" else (price + atr*1.5, price - atr*3)
-
         return {'symbol':symbol,'direction':direction,'price':price,'sl':sl,'tp':tp,'score':score,'lev':lev,'certainty':certainty,'rsi':rsi,'vol_ratio':vol_ratio,'momentum':momentum,'is_crash':is_crash}
     except Exception as e:
         print(f"Analyze error {symbol}: {e}")
@@ -293,25 +286,24 @@ def main():
     except Exception as e:
         print(f"Ticker error: {e}")
         top_coins = ['BTC/USDT','ETH/USDT','SOL/USDT','XRP/USDT','DOGE/USDT']
-
-    # === NEW: ADD NEW LISTINGS TO SCAN LIST ===
+    # === ADD PRIORITY COINS - ALWAYS SCANNED ===
+    for sym in PRIORITY_COINS:
+        if sym not in top_coins:
+            top_coins.append(sym)
+    # === END ADD PRIORITY ===
     new_listings = get_new_listings(hours=48)
     for sym in new_listings:
         if sym not in top_coins:
             top_coins.append(sym)
-    # === END NEW ===
-
     signals = []
     for sym in top_coins:
         if sym == 'BTC/USDT': continue
-        res = analyze_coin(sym, btc_trend, btc_volatile)
+        res = analyze_coin(sym, btc_trend, btc_volatile, btc_change)
         if res: signals.append(res)
         time.sleep(0.2)
-
     signals.sort(key=lambda x: x['score'], reverse=True)
     signals = signals[:3]
     utc_hour = datetime.now(timezone.utc).hour
-
     if signals:
         for s in signals:
             crash_tag = " 🔥 CRASH" if s.get('is_crash') else ""
