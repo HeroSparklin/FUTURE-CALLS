@@ -71,6 +71,51 @@ def get_new_listings(hours=48):
         return set()
 # === END NEW LISTING ===
 
+# === NEW: ALT SEASON CHECK ===
+def get_alt_season_status(btc_change, btc_trend):
+    """
+    Returns (is_alt_season, dominance, eth_vs_btc)
+    Alt season = BTC calm + dominance falling / low + ETH outperforming BTC
+    """
+    try:
+        # 1. BTC Dominance from CoinGecko
+        dom = None
+        try:
+            r = requests.get("https://api.coingecko.com/api/v3/global", timeout=10)
+            dom = r.json().get('data', {}).get('market_cap_percentage', {}).get('btc')
+        except:
+            dom = None
+
+        # 2. ETH vs BTC - if ETH is outperforming BTC, money is moving to alts
+        eth_vs_btc = 0
+        try:
+            eth_t = exchange.fetch_ticker('ETH/USDT')
+            btc_t = exchange.fetch_ticker('BTC/USDT')
+            eth_chg = eth_t.get('percentage') or 0
+            btc_chg = btc_t.get('percentage') or 0
+            eth_vs_btc = eth_chg - btc_chg
+        except:
+            eth_vs_btc = 0
+
+        print(f"Alt Season Check: BTC Dom {dom} | ETH vs BTC {eth_vs_btc:.2f}% | BTC Trend {btc_trend} Change {btc_change:.2f}%")
+
+        # BTC must be calm - not pumping/dumping hard
+        btc_calm = abs(btc_change) < 2.0 and btc_trend in ["NORMAL", "BULLISH", "BEARISH"]
+
+        # Alt season conditions
+        # Dominance < 58% = alts gaining share, OR ETH beating BTC by >2%
+        is_alt_season = False
+        if btc_calm:
+            if (dom is not None and dom < 58.0) or eth_vs_btc > 2.0:
+                is_alt_season = True
+
+        print(f"Alt Season: {is_alt_season}")
+        return is_alt_season, dom, eth_vs_btc
+    except Exception as e:
+        print(f"Alt Season check error: {e}")
+        return False, None, 0
+# === END ALT SEASON CHECK ===
+
 def get_ohlcv(symbol, timeframe, limit=120):
     try:
         ohlcv = exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
@@ -107,7 +152,7 @@ def calc_indicators(df):
     except:
         return None
 
-# === FIXED: ORDER BOOK DEPTH CHECK - handles OKX 3/4-value entries ===
+# === FIXED: ORDER BOOK DEPTH CHECK ===
 def check_orderbook(symbol, price):
     try:
         ob = exchange.fetch_order_book(symbol, limit=20)
@@ -156,7 +201,7 @@ def get_btc_trend():
         print(f"BTC trend error: {e}")
         return "NORMAL", False, 0
 
-def analyze_coin(symbol, btc_trend, btc_volatile, btc_change=0):
+def analyze_coin(symbol, btc_trend, btc_volatile, btc_change=0, is_alt_season=False):
     try:
         ticker = exchange.fetch_ticker(symbol)
         spread = ((ticker['ask'] - ticker['bid']) / ticker['bid']) * 100 if ticker['bid'] else 999
@@ -231,18 +276,36 @@ def analyze_coin(symbol, btc_trend, btc_volatile, btc_change=0):
         if is_crash and vol_ratio < 1.8:
             print(f"{symbol} REJECT crash no volume Vol {vol_ratio:.2f}x < 1.8x")
             return None
-        # === SMART BTC FILTER ===
+        # === NEW: ALT SEASON SMART BTC FILTER - REPLACES OLD DECOUPLED RULE ===
         divergence = change_24h - btc_change
-        if abs(divergence) > 5.0:
-            print(f"{symbol} SMART BTC: Decoupled Div {divergence:.1f}% - Ignoring BTC {btc_trend}")
-            pass
+        is_decoupled = abs(divergence) > 5.0
+        if is_decoupled:
+            # BTC pumping hard -> NO SHORTs, BTC dumping hard -> NO LONGs
+            if btc_change > 3.0 and direction == "SHORT":
+                print(f"{symbol} REJECT Alt Season Filter: BTC pumping +{btc_change:.1f}% - No SHORTs against BTC pump")
+                return None
+            if btc_change < -3.0 and direction == "LONG":
+                print(f"{symbol} REJECT Alt Season Filter: BTC dumping {btc_change:.1f}% - No LONGs against BTC dump")
+                return None
+            # Decoupled but BTC calm + Alt Season = ALLOW (real alt season)
+            if is_alt_season:
+                print(f"{symbol} ALT SEASON: Decoupled Div {divergence:.1f}% - Alt Season ON - Allowing {direction}")
+                pass
+            elif btc_trend == "NORMAL" and abs(btc_change) < 2.0:
+                print(f"{symbol} Decoupled but BTC calm - Allowing {direction}")
+                pass
+            else:
+                # Decoupled but BTC trending strongly and not alt season -> BLOCK
+                print(f"{symbol} REJECT Decoupled but BTC {btc_trend} {btc_change:.1f}% - Not Alt Season")
+                return None
         else:
+            # Normal coupled trade - must follow BTC trend
             if not is_crash:
                 if btc_trend == "BEARISH_SLOW_DROP" and direction == "LONG": return None
                 if btc_volatile:
                     if btc_trend == "BULLISH" and direction == "SHORT": return None
                     if btc_trend == "BEARISH" and direction == "LONG": return None
-        # === END SMART BTC FILTER ===
+        # === END ALT SEASON FILTER ===
         if not check_orderbook(symbol, c1h['close']):
             return None
         if is_crash:
@@ -276,6 +339,8 @@ def main():
     print("Bot started...")
     btc_trend, btc_volatile, btc_change = get_btc_trend()
     print(f"BTC Trend: {btc_trend} Volatile: {btc_volatile} Change: {btc_change:.2f}%")
+    # === ALT SEASON CHECK ONCE PER RUN ===
+    is_alt_season, btc_dom, eth_vs_btc = get_alt_season_status(btc_change, btc_trend)
     try:
         tickers = exchange.fetch_tickers()
         pairs = []
@@ -303,7 +368,7 @@ def main():
     signals = []
     for sym in top_coins:
         if sym == 'BTC/USDT': continue
-        res = analyze_coin(sym, btc_trend, btc_volatile, btc_change)
+        res = analyze_coin(sym, btc_trend, btc_volatile, btc_change, is_alt_season)
         if res: signals.append(res)
         time.sleep(0.2)
     signals.sort(key=lambda x: x['score'], reverse=True)
@@ -313,7 +378,8 @@ def main():
         for s in signals:
             crash_tag = " 🔥 CRASH" if s.get('is_crash') else ""
             new_tag = " 🆕 NEW LISTING" if s['symbol'] in new_listings else ""
-            msg = f"""🚀 SIGNAL {s['direction']} {s['symbol']}{crash_tag}{new_tag}
+            alt_tag = " 🌊 ALT SEASON" if is_alt_season else ""
+            msg = f"""🚀 SIGNAL {s['direction']} {s['symbol']}{crash_tag}{new_tag}{alt_tag}
 
 💰 Entry: {s['price']:.6f}
 🛑 SL: {s['sl']:.6f}
@@ -321,7 +387,7 @@ def main():
 
 ⚡ Leverage: {s['lev']}x ({s['certainty']} - Score {s['score']})
 📊 RSI: {s['rsi']:.1f} | Vol: {s['vol_ratio']:.2f}x | Mom: {s['momentum']:.2f}%
-🧠 BTC: {btc_trend}
+🧠 BTC: {btc_trend} | Alt Season: {'ON' if is_alt_season else 'OFF'}
 ⏰ {datetime.now(timezone.utc).strftime('%H:%M UTC')}"""
             send_telegram(msg)
     else:
@@ -329,7 +395,7 @@ def main():
         if utc_hour % 4 == 0 or True:
             msg = f"""✅ BOT ALIVE
 
-🧠 BTC Trend: {btc_trend} ({btc_change:.2f}%)
+🧠 BTC Trend: {btc_trend} ({btc_change:.2f}%) | Alt Season: {'ON 🌊' if is_alt_season else 'OFF'}
 🔍 Scanned 80 coins - No signals, all filtered
 ⏰ {datetime.now(timezone.utc).strftime('%H:%M UTC')}
 Bot is running normally."""
