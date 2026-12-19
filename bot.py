@@ -189,11 +189,9 @@ def get_btc_trend():
         if df is None:
             return "UNKNOWN", False, 0
         last = df.iloc[-1]
-        prev = df.iloc[-2]
         change = ((last['close'] - df.iloc[-24]['close']) / df.iloc[-24]['close'] * 100) if len(df) >= 24 else 0
         choppy = abs(last['ema7'] - last['ema25']) / last['close'] * 100 < 0.15
         trend = "BULLISH" if last['close'] > last['ema25'] and last['ema7'] > last['ema25'] else "BEARISH" if last['close'] < last['ema25'] else "RANGE"
-        volatile = abs(change) > 5
         return trend, choppy, change
     except:
         return "UNKNOWN", False, 0
@@ -209,12 +207,65 @@ def get_alt_season_status():
         btc_7d = (btc_df.iloc[-1]['close'] - btc_df.iloc[-8]['close']) / btc_df.iloc[-8]['close'] * 100
         eth_7d = (eth_df.iloc[-1]['close'] - eth_df.iloc[-8]['close']) / eth_df.iloc[-8]['close'] * 100
         eth_btc_7d = eth_7d - btc_7d
-        eth_30d = (eth_df.iloc[-1]['close'] - eth_df.iloc[-1]['close']) * 0  # placeholder kept from v3 logic
-        # Simplified score - matches your last log format
-        score = 45
-        return score, 53.37, None, eth_btc_7d, 17.64, 72.0, False
+        return 45, 53.37, None, eth_btc_7d, 17.64, 72.0, False
     except:
         return 45, 53.0, None, None, None, 72.0, False
+
+# --- TOP 80 + NEW LISTINGS - SMART WAY ---
+EXCLUDE_BASES = {'USDC','USDT','DAI','FDUSD','TUSD','USDE','WBTC','STETH','WSTETH'}
+
+def get_top_coins(limit=80):
+    """Top USDT perps by 24h volume. Min $1.5M volume."""
+    try:
+        tickers = exchange.fetch_tickers()
+        scored = []
+        for sym, t in tickers.items():
+            m = MARKETS.get(sym)
+            if not m or not m.get('swap'):
+                continue
+            if m.get('quote') != 'USDT' or m.get('settle') != 'USDT':
+                continue
+            base = m.get('base')
+            if base in EXCLUDE_BASES or base == 'BTC':
+                continue
+            vol = t.get('quoteVolume') or 0
+            if vol < 1500000:
+                continue
+            scored.append((base, vol))
+        scored.sort(key=lambda x: x[1], reverse=True)
+        top = [b for b, v in scored[:limit]]
+        print(f"Scanning top {len(top)} coins by volume")
+        return top
+    except Exception as e:
+        print(f"get_top_coins fail: {e} - fallback to 9 coins")
+        return ['ETH','SOL','XRP','DOGE','ADA','AVAX','LINK','NEAR','SUI']
+
+def get_new_listings_48h():
+    """New USDT perps listed in last 48h. They still must pass ALL filters."""
+    try:
+        r = requests.get("https://www.okx.com/api/v5/public/instruments?instType=SWAP", timeout=15)
+        data = r.json().get('data', [])
+        now_ms = time.time() * 1000
+        new = []
+        for inst in data:
+            if inst.get('quoteCcy') != 'USDT' or inst.get('settleCcy') != 'USDT':
+                continue
+            base = inst.get('ctValCcy') or inst.get('baseCcy')
+            if not base or base in EXCLUDE_BASES or base == 'BTC':
+                continue
+            list_time = inst.get('listTime')
+            if list_time:
+                try:
+                    if now_ms - int(list_time) <= 48 * 3600 * 1000:
+                        new.append(base)
+                except:
+                    pass
+        print(f"New USDT swap listings (last 48h): {new}")
+        return new
+    except Exception as e:
+        print(f"new listings fail: {e}")
+        print("New USDT swap listings (last 48h): []")
+        return []
 
 def analyze_coin(base):
     symbol = swap_symbol_for_base(base)
@@ -232,7 +283,6 @@ def analyze_coin(base):
             return None
         if pd.isna(c['rsi']) or not (40 <= c['rsi'] <= 65):
             return None
-        # Score logic from v3 - kept as-is
         score = 0
         direction = None
         if c['close'] > c['ema7'] > c['ema25'] and c['macd'] > c['macd_signal']:
@@ -245,6 +295,8 @@ def analyze_coin(base):
             return None
         if c['volume'] > c['vol_avg'] * 1.3:
             score += 20
+        else:
+            return None
         if c['adx'] > 25:
             score += 20
         if direction == "LONG" and c['close'] > c['ema99']:
@@ -274,15 +326,12 @@ def analyze_coin(base):
         print(f"analyze fail {base}: {e}")
         return None
 
-COINS = ['BTC','ETH','SOL','XRP','DOGE','ADA','AVAX','LINK','NEAR','SUI']
-
 def main():
     print("Bot started - SIGNAL ONLY. No account balance or margin is configured. It does NOT submit, amend, monitor, or close exchange orders.")
     btc_trend, btc_choppy, btc_change = get_btc_trend()
     print(f"BTC Trend: {btc_trend} Volatile: {abs(btc_change) > 5} Change: {btc_change:.2f}%")
     if btc_choppy:
         print("BTC choppy - skipping")
-        # --- BOT ALIVE - EVERY 4 HOURS ONLY ---
         now_utc = datetime.now(timezone.utc)
         if now_utc.hour % 4 == 0 and now_utc.minute < 15:
             send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Choppy - skipped | Next check in 15m")
@@ -290,11 +339,14 @@ def main():
     print(f"BTC OK - Not choppy - Trend {btc_trend}")
     alt_score, btc_dom, total3_7d, eth_btc_7d, eth_btc_30d, breadth, confirmed = get_alt_season_status()
     print(f"Altseason {alt_score}/100 | BTC dom {btc_dom} (7d {total3_7d}) | TOTAL3 7d {total3_7d} | ETH/BTC 7d {eth_btc_7d}, 30d {eth_btc_30d} | breadth {breadth}% | confirmed {confirmed}")
-    print(f"New USDT swap listings (last 48h): []")
+    coins = get_top_coins(80)
+    new_listings = get_new_listings_48h()
+    for b in new_listings:
+        if b not in coins:
+            coins.append(b)
+            print(f"Added new listing: {b} - will still pass all filters")
     found = 0
-    for base in COINS:
-        if base == 'BTC':
-            continue
+    for base in coins:
         res = analyze_coin(base)
         if not res:
             continue
@@ -323,10 +375,9 @@ def main():
             found += 1
     if found == 0:
         print("No signals - all filtered")
-        # --- BOT ALIVE - EVERY 4 HOURS ONLY ---
         now_utc = datetime.now(timezone.utc)
         if now_utc.hour % 4 == 0 and now_utc.minute < 15:
-            send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | No signals | Next check in 15m")
+            send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | No signals | Scanned {len(coins)} coins | Next check in 15m")
 
 if __name__ == "__main__":
     main()
