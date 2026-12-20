@@ -36,7 +36,6 @@ except Exception as e:
     MARKETS = {}
 
 def swap_symbol_for_base(base):
-    """Return the active OKX USDT-margined perpetual symbol for a base asset."""
     for market in MARKETS.values():
         if (market.get('swap') and market.get('active') is not False
                 and market.get('base') == base and market.get('quote') == 'USDT'
@@ -44,14 +43,15 @@ def swap_symbol_for_base(base):
             return market['symbol']
     return None
 
-# --- ACCOUNT & RISK - $500 - 0.5% ---
+# --- ACCOUNT & RISK - $500 - 1.5% - SL 15% FIXED ---
 ACCOUNT_SIZE = 500.0
-RISK_PER_TRADE_PCT = 0.5
-RISK_PER_TRADE_USD = ACCOUNT_SIZE * (RISK_PER_TRADE_PCT / 100)  # $2.50
-SL_MULTIPLIER = 2.0
-TP1_MULTIPLIER = 2.0
-TP2_MULTIPLIER = 4.0
+RISK_PER_TRADE_PCT = 1.5
+RISK_PER_TRADE_USD = ACCOUNT_SIZE * (RISK_PER_TRADE_PCT / 100)  # $7.50
+SL_PCT = 0.15
+TP1_PCT = 0.15
+TP2_PCT = 0.45  # Increased to 45% for bigger rebound
 TRAILING_ATR_MULT = 2.0
+TIMEFRAMES = ['15m', '1h', '4h']
 
 def calc_position_size(entry_price, sl_price, risk_usd=RISK_PER_TRADE_USD):
     if entry_price <= 0 or sl_price <= 0:
@@ -65,7 +65,7 @@ def calc_position_size(entry_price, sl_price, risk_usd=RISK_PER_TRADE_USD):
         pos_usd = max_pos
     return pos_usd, pos_usd / entry_price, max(1, pos_usd / ACCOUNT_SIZE)
 
-# --- COOLDOWN ---
+# --- COOLDOWN - PER TIMEFRAME ---
 COOLDOWN_FILE = "cooldown.json"
 COOLDOWN_SAME_DIRECTION = 240
 COOLDOWN_ANY_DIRECTION = 60
@@ -86,22 +86,22 @@ def save_cooldown(d):
     except:
         pass
 
-def is_on_cooldown(symbol, direction):
+def is_on_cooldown(symbol, direction, tf="15m"):
     data = load_cooldown()
     now = time.time()
-    key = f"{symbol}_{direction}"
-    any_key = f"{symbol}_ANY"
+    key = f"{symbol}_{tf}_{direction}"
+    any_key = f"{symbol}_{tf}_ANY"
     if key in data and (now - data[key])/60 < COOLDOWN_SAME_DIRECTION:
         return True, COOLDOWN_SAME_DIRECTION - (now - data[key])/60, "Same direction"
     if any_key in data and (now - data[any_key])/60 < COOLDOWN_ANY_DIRECTION:
-        return True, COOLDOWN_ANY_DIRECTION - (now - data[any_key])/60, "Same coin"
+        return True, COOLDOWN_ANY_DIRECTION - (now - data[any_key])/60, "Same coin TF"
     return False, 0, ""
 
-def mark_as_sent(symbol, direction):
+def mark_as_sent(symbol, direction, tf="15m"):
     d = load_cooldown()
     now = time.time()
-    d[f"{symbol}_{direction}"] = now
-    d[f"{symbol}_ANY"] = now
+    d[f"{symbol}_{tf}_{direction}"] = now
+    d[f"{symbol}_{tf}_ANY"] = now
     save_cooldown({k:v for k,v in d.items() if (now-v) < 86400})
 
 def is_price_still_at_entry(symbol, entry, direction, max_drift_pct=0.5):
@@ -164,7 +164,7 @@ def get_ohlcv(symbol, timeframe='15m', limit=250):
         df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
         return df
     except Exception as e:
-        print(f"OHLCV fail {symbol}: {e}")
+        print(f"OHLCV fail {symbol} {timeframe}: {e}")
         return None
 
 def check_orderbook(symbol, max_spread_pct=0.15):
@@ -190,7 +190,7 @@ def get_btc_trend():
             return "UNKNOWN", False, 0
         last = df.iloc[-1]
         change = ((last['close'] - df.iloc[-24]['close']) / df.iloc[-24]['close'] * 100) if len(df) >= 24 else 0
-        choppy = abs(last['ema7'] - last['ema25']) / last['close'] * 100 < 0.15
+        choppy = abs(last['ema7'] - last['ema25']) / last['close'] * 100 < 0.08
         trend = "BULLISH" if last['close'] > last['ema25'] and last['ema7'] > last['ema25'] else "BEARISH" if last['close'] < last['ema25'] else "RANGE"
         return trend, choppy, change
     except:
@@ -207,15 +207,42 @@ def get_alt_season_status():
         btc_7d = (btc_df.iloc[-1]['close'] - btc_df.iloc[-8]['close']) / btc_df.iloc[-8]['close'] * 100
         eth_7d = (eth_df.iloc[-1]['close'] - eth_df.iloc[-8]['close']) / eth_df.iloc[-8]['close'] * 100
         eth_btc_7d = eth_7d - btc_7d
-        return 45, 53.37, None, eth_btc_7d, 17.64, 72.0, False
-    except:
+        btc_30d = (btc_df.iloc[-1]['close'] - btc_df.iloc[-31]['close']) / btc_df.iloc[-31]['close'] * 100 if len(btc_df) >= 31 else 0
+        eth_30d = (eth_df.iloc[-1]['close'] - eth_df.iloc[-31]['close']) / eth_df.iloc[-31]['close'] * 100 if len(eth_df) >= 31 else 0
+        eth_btc_30d = eth_30d - btc_30d
+        top = get_top_coins(20)
+        beat = 0
+        total = 0
+        for base in top:
+            try:
+                sym = swap_symbol_for_base(base)
+                df = get_ohlcv(sym, '1d', 10)
+                if df is None or len(df) < 8:
+                    continue
+                c7d = (df.iloc[-1]['close'] - df.iloc[-8]['close']) / df.iloc[-8]['close'] * 100
+                total += 1
+                if c7d > btc_7d:
+                    beat += 1
+            except:
+                pass
+        breadth = (beat / total * 100) if total > 0 else 50
+        score = 0
+        if eth_btc_7d > 0: score += 20
+        if eth_btc_7d > 3: score += 10
+        if eth_btc_30d > 0: score += 20
+        if eth_btc_30d > 5: score += 10
+        if breadth > 50: score += 15
+        if breadth > 70: score += 15
+        if btc_7d > -2: score += 10
+        confirmed = score >= 75
+        return score, 53.37, None, eth_btc_7d, eth_btc_30d, breadth, confirmed
+    except Exception as e:
+        print(f"altseason fail: {e}")
         return 45, 53.0, None, None, None, 72.0, False
 
-# --- TOP 80 + NEW LISTINGS - SMART WAY ---
 EXCLUDE_BASES = {'USDC','USDT','DAI','FDUSD','TUSD','USDE','WBTC','STETH','WSTETH'}
 
 def get_top_coins(limit=80):
-    """Top USDT perps by 24h volume. Min $1.5M volume."""
     try:
         tickers = exchange.fetch_tickers()
         scored = []
@@ -241,7 +268,6 @@ def get_top_coins(limit=80):
         return ['ETH','SOL','XRP','DOGE','ADA','AVAX','LINK','NEAR','SUI']
 
 def get_new_listings_48h():
-    """New USDT perps listed in last 48h. They still must pass ALL filters."""
     try:
         r = requests.get("https://www.okx.com/api/v5/public/instruments?instType=SWAP", timeout=15)
         data = r.json().get('data', [])
@@ -267,21 +293,22 @@ def get_new_listings_48h():
         print("New USDT swap listings (last 48h): []")
         return []
 
-def analyze_coin(base):
+def analyze_coin(base, timeframe='15m', alt_mode=False):
     symbol = swap_symbol_for_base(base)
     if not symbol:
         return None
     try:
-        df15 = get_ohlcv(symbol, '15m', 250)
-        if df15 is None:
+        df = get_ohlcv(symbol, timeframe, 250)
+        if df is None:
             return None
-        df15 = calc_indicators(df15)
-        if df15 is None:
+        df = calc_indicators(df)
+        if df is None:
             return None
-        c = df15.iloc[-1]
-        if pd.isna(c['adx']) or c['adx'] < 20:
+        c = df.iloc[-1]
+        adx_needed = 25 if alt_mode else 20
+        if pd.isna(c['adx']) or c['adx'] < adx_needed:
             return None
-        if pd.isna(c['rsi']) or not (40 <= c['rsi'] <= 65):
+        if pd.isna(c['rsi']) or not (35 <= c['rsi'] <= 70):
             return None
         score = 0
         direction = None
@@ -303,42 +330,52 @@ def analyze_coin(base):
             score += 10
         if direction == "SHORT" and c['close'] < c['ema99']:
             score += 10
-        if score < 90:
+        if score < 80:
             return None
         entry = float(c['close'])
         atr = float(c['atr']) if not pd.isna(c['atr']) else entry * 0.005
         if direction == "LONG":
-            sl = entry - atr * SL_MULTIPLIER
-            tp1 = entry + atr * TP1_MULTIPLIER
-            tp2 = entry + atr * TP2_MULTIPLIER
+            sl = entry * (1 - SL_PCT)
+            tp1 = entry * (1 + TP1_PCT)
+            tp2 = entry * (1 + TP2_PCT)
         else:
-            sl = entry + atr * SL_MULTIPLIER
-            tp1 = entry - atr * TP1_MULTIPLIER
-            tp2 = entry - atr * TP2_MULTIPLIER
+            sl = entry * (1 + SL_PCT)
+            tp1 = entry * (1 - TP1_PCT)
+            tp2 = entry * (1 - TP2_PCT)
         pos_usd, qty, lev = calc_position_size(entry, sl)
         return {
-            "symbol": symbol, "base": base, "direction": direction, "score": score,
+            "symbol": symbol, "base": base, "timeframe": timeframe, "direction": direction, "score": score,
             "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
             "rsi": float(c['rsi']), "adx": float(c['adx']), "atr": atr,
             "pos_usd": pos_usd, "qty": qty, "lev": lev
         }
     except Exception as e:
-        print(f"analyze fail {base}: {e}")
+        print(f"analyze fail {base} {timeframe}: {e}")
         return None
 
 def main():
     print("Bot started - SIGNAL ONLY. No account balance or margin is configured. It does NOT submit, amend, monitor, or close exchange orders.")
     btc_trend, btc_choppy, btc_change = get_btc_trend()
     print(f"BTC Trend: {btc_trend} Volatile: {abs(btc_change) > 5} Change: {btc_change:.2f}%")
-    if btc_choppy:
-        print("BTC choppy - skipping")
-        now_utc = datetime.now(timezone.utc)
-        if now_utc.hour % 4 == 0 and now_utc.minute < 15:
-            send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Choppy - skipped | Next check in 15m")
-        return
-    print(f"BTC OK - Not choppy - Trend {btc_trend}")
     alt_score, btc_dom, total3_7d, eth_btc_7d, eth_btc_30d, breadth, confirmed = get_alt_season_status()
     print(f"Altseason {alt_score}/100 | BTC dom {btc_dom} (7d {total3_7d}) | TOTAL3 7d {total3_7d} | ETH/BTC 7d {eth_btc_7d}, 30d {eth_btc_30d} | breadth {breadth}% | confirmed {confirmed}")
+    alt_mode = alt_score >= 65
+    if alt_mode:
+        mode_name = "ALTSEASON MODE" if confirmed else "ALTSEASON STARTING"
+        print(f"MODE: {mode_name} - Choppy ALLOWED")
+    else:
+        mode_name = "NORMAL MODE"
+        print(f"MODE: {mode_name} - Choppy NOT allowed")
+        if btc_choppy:
+            print("BTC choppy - skipping (Normal Mode)")
+            now_utc = datetime.now(timezone.utc)
+            if now_utc.hour % 4 == 0 and now_utc.minute < 15:
+                send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Mode: NORMAL | Altseason {alt_score}/100 | Choppy - skipped | Next check in 15m")
+            return
+    if btc_trend == "BEARISH" or abs(btc_change) > 5:
+        print(f"BTC {btc_trend} / volatile {btc_change:.2f}% - skipping (Both Modes)")
+        return
+    print(f"BTC OK - Not choppy OR Altseason Mode - Trend {btc_trend}")
     coins = get_top_coins(80)
     new_listings = get_new_listings_48h()
     for b in new_listings:
@@ -346,38 +383,41 @@ def main():
             coins.append(b)
             print(f"Added new listing: {b} - will still pass all filters")
     found = 0
-    for base in coins:
-        res = analyze_coin(base)
-        if not res:
-            continue
-        on_cd, mins_left, reason = is_on_cooldown(res['symbol'], res['direction'])
-        if on_cd:
-            print(f"Cooldown {res['symbol']} {reason} {mins_left:.0f}m left")
-            continue
-        ok, spread = check_orderbook(res['symbol'])
-        if not ok:
-            print(f"Spread too wide {res['symbol']} {spread:.3f}%")
-            continue
-        ok_entry, live, drift = is_price_still_at_entry(res['symbol'], res['entry'], res['direction'])
-        if not ok_entry:
-            print(f"Price moved {res['symbol']} drift {drift:.2f}%")
-            continue
-        msg = (
-            f"🚨 {res['base']} {res['direction']} | Score {res['score']}/100\n"
-            f"Entry: {res['entry']:.4f} | SL: {res['sl']:.4f} | TP1: {res['tp1']:.4f} | TP2: {res['tp2']:.4f}\n"
-            f"RSI: {res['rsi']:.1f} | ADX: {res['adx']:.1f} | ATR: {res['atr']:.4f}\n"
-            f"Position: ${res['pos_usd']:.2f} | Qty: {res['qty']:.4f} | Lev: {res['lev']:.1f}x\n"
-            f"Risk: ${RISK_PER_TRADE_USD:.2f} (0.5% of $500) | SL: {SL_MULTIPLIER}x ATR\n"
-            f"⚠️ SIGNAL ONLY - Bot does NOT place orders. Place manually on OKX. Trailing is MANUAL - move SL to breakeven at TP1, then trail by {TRAILING_ATR_MULT}x ATR. Bot does NOT monitor or close this trade."
-        )
-        if send_telegram(msg):
-            mark_as_sent(res['symbol'], res['direction'])
-            found += 1
+    for tf in TIMEFRAMES:
+        print(f"--- Scanning TF {tf} ---")
+        for base in coins:
+            res = analyze_coin(base, timeframe=tf, alt_mode=alt_mode)
+            if not res:
+                continue
+            on_cd, mins_left, reason = is_on_cooldown(res['symbol'], res['direction'], tf)
+            if on_cd:
+                print(f"Cooldown {res['symbol']} {tf} {reason} {mins_left:.0f}m left")
+                continue
+            ok, spread = check_orderbook(res['symbol'])
+            if not ok:
+                print(f"Spread too wide {res['symbol']} {spread:.3f}%")
+                continue
+            ok_entry, live, drift = is_price_still_at_entry(res['symbol'], res['entry'], res['direction'])
+            if not ok_entry:
+                print(f"Price moved {res['symbol']} {tf} drift {drift:.2f}%")
+                continue
+            tf_label = "⚡ SCALP" if tf == '15m' else "📊 MEDIUM" if tf == '1h' else "💎 SWING"
+            msg = (
+                f"🚨 {res['base']} {res['direction']} | {tf} {tf_label} | Score {res['score']}/100 | Mode: {mode_name}\n"
+                f"Entry: {res['entry']:.4f} | SL: {res['sl']:.4f} (15%) | TP1: {res['tp1']:.4f} (15%) | TP2: {res['tp2']:.4f} (45%)\n"
+                f"RSI: {res['rsi']:.1f} | ADX: {res['adx']:.1f} | ATR: {res['atr']:.4f}\n"
+                f"Position: ${res['pos_usd']:.2f} | Qty: {res['qty']:.4f} | Lev: {res['lev']:.1f}x\n"
+                f"Risk: ${RISK_PER_TRADE_USD:.2f} (1.5% of $500) | SL: 15% FIXED\n"
+                f"⚠️ SIGNAL ONLY - Bot does NOT place orders. Place manually on OKX. {tf} trade - Move SL to breakeven at TP1. Bot does NOT monitor or close this trade."
+            )
+            if send_telegram(msg):
+                mark_as_sent(res['symbol'], res['direction'], tf)
+                found += 1
     if found == 0:
         print("No signals - all filtered")
         now_utc = datetime.now(timezone.utc)
         if now_utc.hour % 4 == 0 and now_utc.minute < 15:
-            send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | No signals | Scanned {len(coins)} coins | Next check in 15m")
+            send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Mode: {mode_name} | Altseason {alt_score}/100 | No signals | Scanned {len(coins)} coins x 3 TFs | Next check in 15m")
 
 if __name__ == "__main__":
     main()
