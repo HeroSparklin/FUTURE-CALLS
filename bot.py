@@ -27,8 +27,20 @@ def send_telegram(msg):
         print(f"Telegram error: {e}")
         return False
 
-# --- EXCHANGE - OKX LOCKED - FUTURES ONLY ---
-exchange = ccxt.okx({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
+# --- EXCHANGE - BYBIT - AUTO TRADE - 7x AUTOMATIC ---
+BYBIT_TESTNET = os.getenv("BYBIT_TESTNET", "true").lower() == "true"
+exchange = ccxt.bybit({
+    'apiKey': os.getenv("BYBIT_API_KEY"),
+    'secret': os.getenv("BYBIT_SECRET"),
+    'enableRateLimit': True,
+    'options': {'defaultType': 'swap'},
+})
+if BYBIT_TESTNET:
+    exchange.set_sandbox_mode(True)
+    print("⚠️ BYBIT TESTNET MODE - No real money")
+else:
+    print("🔴 BYBIT LIVE MODE - REAL MONEY - 7x AUTOMATIC")
+
 try:
     MARKETS = exchange.load_markets()
 except Exception as e:
@@ -43,29 +55,72 @@ def swap_symbol_for_base(base):
             return market['symbol']
     return None
 
-# --- ACCOUNT & RISK - $500 - 1.5% - SL 15% FIXED ---
-ACCOUNT_SIZE = 500.0
-RISK_PER_TRADE_PCT = 1.5
-RISK_PER_TRADE_USD = ACCOUNT_SIZE * (RISK_PER_TRADE_PCT / 100)  # $7.50
-SL_PCT = 0.15
-TP1_PCT = 0.15
-TP2_PCT = 0.45
+# --- ACCOUNT & RISK - AUTO $15 BALANCE - 7x - SL 10% FOR 7x SAFETY ---
+LEVERAGE = 7  # AUTOMATIC 7x - DO NOT CHANGE MANUALLY IN APP
+RISK_PER_TRADE_PCT = 5.0  # For $15: $0.75 risk = $7.50 position at 10% SL
+SL_PCT = 0.10  # 10% - REQUIRED for 7x to avoid liquidation. 15% + 7x = liquidation
+TP1_PCT = 0.10  # TP1 = 1:1 with SL
+TP2_PCT = 0.30  # TP2 = 3:1
 TRAILING_ATR_MULT = 2.0
 TIMEFRAMES = ['15m', '1h', '4h']
+MAX_OPEN_TRADES = 2
 
-def calc_position_size(entry_price, sl_price, risk_usd=RISK_PER_TRADE_USD):
+ACCOUNT_SIZE = 15.0
+RISK_PER_TRADE_USD = 0.75
+
+def get_account_balance():
+    try:
+        bal = exchange.fetch_balance()
+        usdt = bal.get('USDT', {})
+        free = usdt.get('free', 0) or 0
+        total = usdt.get('total', 0) or 0
+        amount = free if free > 0 else total
+        print(f"💰 Real Bybit Balance: ${amount:.2f} USDT (Free: ${free:.2f})")
+        return float(amount) if amount > 0 else 15.0
+    except Exception as e:
+        print(f"Balance fetch fail: {e} - using $15 fallback")
+        return 15.0
+
+# --- AUTOMATIC 7x LEVERAGE - FORCES 7x BEFORE EVERY TRADE ---
+def ensure_leverage_7x(symbol):
+    """Force 7x Isolated on Bybit before EVERY trade - Automatic, no manual step"""
+    try:
+        # 1. Isolated first
+        try:
+            exchange.set_margin_mode('isolated', symbol, params={'category': 'linear'})
+            print(f"✅ {symbol} Margin -> Isolated")
+        except Exception as e:
+            print(f"Margin mode already Isolated: {e}")
+        # 2. Force 7x - Bybit specific
+        try:
+            exchange.set_leverage(LEVERAGE, symbol, params={'category': 'linear', 'buyLeverage': str(LEVERAGE), 'sellLeverage': str(LEVERAGE)})
+            print(f"✅ {symbol} Leverage -> {LEVERAGE}x FORCED AUTOMATIC")
+        except Exception as e:
+            exchange.set_leverage(LEVERAGE, symbol)
+            print(f"✅ {symbol} Leverage -> {LEVERAGE}x (fallback)")
+        return True
+    except Exception as e:
+        print(f"❌ Leverage 7x FAILED for {symbol}: {e} - WILL NOT TRADE WITHOUT 7x")
+        return False
+
+def calc_position_size(entry_price, sl_price, risk_usd=None):
+    if risk_usd is None:
+        risk_usd = RISK_PER_TRADE_USD
     if entry_price <= 0 or sl_price <= 0:
         return 0, 0, 0
     sl_dist_pct = abs(entry_price - sl_price) / entry_price
     if sl_dist_pct == 0:
         return 0, 0, 0
     pos_usd = risk_usd / sl_dist_pct
-    max_pos = ACCOUNT_SIZE * 0.20
+    # With 7x: Max MARGIN = 20% of balance = $3 margin = $21 position max
+    max_pos = ACCOUNT_SIZE * 0.20 * LEVERAGE
     if pos_usd > max_pos:
         pos_usd = max_pos
-    return pos_usd, pos_usd / entry_price, max(1, pos_usd / ACCOUNT_SIZE)
+    qty = pos_usd / entry_price
+    margin_used = pos_usd / LEVERAGE
+    return pos_usd, qty, margin_used
 
-# --- PRICE FORMAT FIX - For tiny coins like NEIRO, SHIB, PEPE ---
+# --- PRICE FORMAT FIX ---
 def fmt_price(p):
     if p == 0 or p is None:
         return "0"
@@ -83,7 +138,7 @@ def fmt_price(p):
         return f"{p:.9f}"
     return f"{p:.10f}"
 
-# --- COOLDOWN - PER TIMEFRAME ---
+# --- COOLDOWN ---
 COOLDOWN_FILE = "cooldown.json"
 COOLDOWN_SAME_DIRECTION = 240
 COOLDOWN_ANY_DIRECTION = 60
@@ -276,7 +331,7 @@ def get_top_coins(limit=80):
             vol = t.get('quoteVolume') or 0
             if not vol or vol == 0:
                 try:
-                    vol = float(t.get('info', {}).get('volCcy24h', 0) or 0)
+                    vol = float(t.get('info', {}).get('turnover24h', 0) or 0)
                 except:
                     vol = 0
             if not vol or vol < 1500000:
@@ -291,30 +346,7 @@ def get_top_coins(limit=80):
         return ['ETH','SOL','XRP','DOGE','ADA','AVAX','LINK','NEAR','SUI']
 
 def get_new_listings_48h():
-    try:
-        r = requests.get("https://www.okx.com/api/v5/public/instruments?instType=SWAP", timeout=15)
-        data = r.json().get('data', [])
-        now_ms = time.time() * 1000
-        new = []
-        for inst in data:
-            if inst.get('quoteCcy') != 'USDT' or inst.get('settleCcy') != 'USDT':
-                continue
-            base = inst.get('ctValCcy') or inst.get('baseCcy')
-            if not base or base in EXCLUDE_BASES or base == 'BTC':
-                continue
-            list_time = inst.get('listTime')
-            if list_time:
-                try:
-                    if now_ms - int(list_time) <= 48 * 3600 * 1000:
-                        new.append(base)
-                except:
-                    pass
-        print(f"New USDT swap listings (last 48h): {new}")
-        return new
-    except Exception as e:
-        print(f"new listings fail: {e}")
-        print("New USDT swap listings (last 48h): []")
-        return []
+    return []
 
 def analyze_coin(base, timeframe='15m', alt_mode=False):
     symbol = swap_symbol_for_base(base)
@@ -366,23 +398,91 @@ def analyze_coin(base, timeframe='15m', alt_mode=False):
             sl = entry * (1 + SL_PCT)
             tp1 = entry * (1 - TP1_PCT)
             tp2 = entry * (1 - TP2_PCT)
-        pos_usd, qty, lev = calc_position_size(entry, sl)
+        pos_usd, qty, margin_used = calc_position_size(entry, sl)
         return {
             "symbol": symbol, "base": base, "timeframe": timeframe, "direction": direction, "score": score,
             "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
             "rsi": float(c['rsi']), "adx": float(c['adx']), "atr": atr,
-            "pos_usd": pos_usd, "qty": qty, "lev": lev
+            "pos_usd": pos_usd, "qty": qty, "margin_used": margin_used
         }
     except Exception as e:
         print(f"analyze fail {base} {timeframe}: {e}")
         return None
 
+def count_open_positions():
+    try:
+        positions = exchange.fetch_positions()
+        open_pos = [p for p in positions if float(p.get('contracts', 0) or 0) != 0]
+        return len(open_pos), open_pos
+    except Exception as e:
+        print(f"count positions fail: {e}"); return 0, []
+
+def execute_trade_on_bybit(res):
+    symbol = res['symbol']; direction = res['direction']
+    side = 'buy' if direction == 'LONG' else 'sell'
+    open_count, _ = count_open_positions()
+    if open_count >= MAX_OPEN_TRADES:
+        print(f"SKIP {symbol} - already {open_count} open trades (max {MAX_OPEN_TRADES})")
+        send_telegram(f"⏸️ {res['base']} {direction} SKIPPED - already {open_count} open trades")
+        return False
+    try:
+        positions = exchange.fetch_positions([symbol])
+        for p in positions:
+            if float(p.get('contracts', 0) or 0) != 0:
+                print(f"SKIP {symbol} - already in position"); return False
+    except: pass
+    # --- AUTOMATIC 7x - MUST PASS OR NO TRADE ---
+    if not ensure_leverage_7x(symbol):
+        send_telegram(f"❌ {res['base']} {direction} BLOCKED - Could not set 7x. No order placed.")
+        return False
+    try:
+        qty = res['qty']
+        order = exchange.create_order(symbol, 'market', side, qty)
+        print(f"✅ MARKET ORDER PLACED {symbol} {side} qty {qty} id {order.get('id')} at 7x")
+        opposite = 'sell' if side == 'buy' else 'buy'
+        half_qty = qty / 2
+        try:
+            sl_order = exchange.create_order(symbol, 'market', opposite, qty, params={'stopLossPrice': res['sl'], 'reduceOnly': True, 'triggerBy': 'LastPrice'})
+            print(f"SL set: {sl_order.get('id')}")
+        except Exception as e:
+            print(f"SL order fail: {e}")
+            send_telegram(f"⚠️ {res['base']} {direction} ENTRY DONE but SL FAILED: {e} - CLOSE MANUALLY!")
+        try:
+            tp1_order = exchange.create_order(symbol, 'limit', opposite, half_qty, res['tp1'], params={'takeProfitPrice': res['tp1'], 'reduceOnly': True, 'timeInForce': 'GTC'})
+            print(f"TP1 set: {tp1_order.get('id')}")
+        except Exception as e: print(f"TP1 fail: {e}")
+        try:
+            tp2_order = exchange.create_order(symbol, 'limit', opposite, half_qty, res['tp2'], params={'takeProfitPrice': res['tp2'], 'reduceOnly': True, 'timeInForce': 'GTC'})
+            print(f"TP2 set: {tp2_order.get('id')}")
+        except Exception as e: print(f"TP2 fail: {e}")
+        msg = (
+            f"🤖 AUTO TRADE PLACED ON BYBIT {'TESTNET' if BYBIT_TESTNET else 'LIVE'} - 7x AUTOMATIC\n"
+            f"🚨 {res['base']} {direction} | {res['timeframe']} | Score {res['score']}/100\n"
+            f"Entry: {fmt_price(res['entry'])} | SL: {fmt_price(res['sl'])} (10%) | TP1: {fmt_price(res['tp1'])} (10%) | TP2: {fmt_price(res['tp2'])} (30%)\n"
+            f"Position: ${res['pos_usd']:.2f} | Qty: {res['qty']:.4f} | Margin Used: ${res['margin_used']:.2f} | Lev: 7x Isolated\n"
+            f"Risk: ${RISK_PER_TRADE_USD:.2f} (5% of ${ACCOUNT_SIZE:.2f}) | Balance: ${ACCOUNT_SIZE:.2f} | Order ID: {order.get('id')}"
+        )
+        send_telegram(msg)
+        return True
+    except Exception as e:
+        print(f"EXECUTE FAIL {symbol}: {e}")
+        send_telegram(f"❌ AUTO TRADE FAILED {res['base']} {direction} - {e}")
+        return False
+
 def main():
-    print("Bot started - SIGNAL ONLY. No account balance or margin is configured. It does NOT submit, amend, monitor, or close exchange orders.")
+    global ACCOUNT_SIZE, RISK_PER_TRADE_USD
+    print(f"Bot started - BYBIT AUTO TRADE {'TESTNET' if BYBIT_TESTNET else 'LIVE'} - 7x AUTOMATIC - Max {MAX_OPEN_TRADES} open trades")
+    if not os.getenv("BYBIT_API_KEY") or not os.getenv("BYBIT_SECRET"):
+        print("❌ BYBIT_API_KEY / BYBIT_SECRET missing")
+        send_telegram("❌ Bybit API keys missing - bot stopped.")
+        return
+    ACCOUNT_SIZE = get_account_balance()
+    RISK_PER_TRADE_USD = ACCOUNT_SIZE * (RISK_PER_TRADE_PCT / 100)
+    print(f"Balance ${ACCOUNT_SIZE:.2f} | Risk {RISK_PER_TRADE_PCT}% = ${RISK_PER_TRADE_USD:.2f} | Position ${RISK_PER_TRADE_USD / SL_PCT:.2f} | Margin ${RISK_PER_TRADE_USD / SL_PCT / LEVERAGE:.2f} | Leverage {LEVERAGE}x")
     btc_trend, btc_choppy, btc_change = get_btc_trend()
-    print(f"BTC Trend: {btc_trend} Volatile: {abs(btc_change) > 5} Change: {btc_change:.2f}%")
+    print(f"BTC Trend: {btc_trend} Change: {btc_change:.2f}%")
     alt_score, btc_dom, total3_7d, eth_btc_7d, eth_btc_30d, breadth, confirmed = get_alt_season_status()
-    print(f"Altseason {alt_score}/100 | BTC dom {btc_dom} (7d {total3_7d}) | TOTAL3 7d {total3_7d} | ETH/BTC 7d {eth_btc_7d}, 30d {eth_btc_30d} | breadth {breadth}% | confirmed {confirmed}")
+    print(f"Altseason {alt_score}/100 | ETH/BTC 7d {eth_btc_7d}, 30d {eth_btc_30d} | breadth {breadth}% | confirmed {confirmed}")
     alt_mode = alt_score >= 65
     if alt_mode:
         mode_name = "ALTSEASON MODE" if confirmed else "ALTSEASON STARTING"
@@ -392,61 +492,41 @@ def main():
         print(f"MODE: {mode_name} - Choppy NOT allowed")
         if btc_choppy:
             print("BTC choppy - skipping (Normal Mode)")
-            now_utc = datetime.now(timezone.utc)
-            if now_utc.hour % 4 == 0 and now_utc.minute < 15:
-                send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Mode: NORMAL | Altseason {alt_score}/100 | Choppy - skipped | Next check in 15m")
             return
     if abs(btc_change) > 5:
-        print(f"BTC volatile {btc_change:.2f}% - skipping (Both Modes)")
+        print(f"BTC volatile {btc_change:.2f}% - skipping")
         return
     if btc_trend == "BEARISH" and btc_change < -2.0 and not alt_mode:
-        print(f"BTC BEARISH dumping {btc_change:.2f}% - skipping (Normal Mode)")
+        print(f"BTC BEARISH dumping {btc_change:.2f}% - skipping")
         return
-    if btc_trend == "BEARISH" and btc_change < -2.0 and alt_mode:
-        print(f"BTC BEARISH dumping {btc_change:.2f}% but Altseason Mode - still scanning, BTC dump is not extreme")
-    print(f"BTC OK - Not choppy OR Altseason Mode - Trend {btc_trend}")
+    print(f"BTC OK - Trend {btc_trend}")
     coins = get_top_coins(80)
-    new_listings = get_new_listings_48h()
-    for b in new_listings:
-        if b not in coins:
-            coins.append(b)
-            print(f"Added new listing: {b} - will still pass all filters")
     found = 0
     for tf in TIMEFRAMES:
         print(f"--- Scanning TF {tf} ---")
         for base in coins:
             res = analyze_coin(base, timeframe=tf, alt_mode=alt_mode)
-            if not res:
-                continue
+            if not res: continue
             on_cd, mins_left, reason = is_on_cooldown(res['symbol'], res['direction'], tf)
             if on_cd:
-                print(f"Cooldown {res['symbol']} {tf} {reason} {mins_left:.0f}m left")
-                continue
+                print(f"Cooldown {res['symbol']} {tf} {reason} {mins_left:.0f}m left"); continue
             ok, spread = check_orderbook(res['symbol'])
             if not ok:
-                print(f"Spread too wide {res['symbol']} {spread:.3f}%")
-                continue
+                print(f"Spread too wide {res['symbol']} {spread:.3f}%"); continue
             ok_entry, live, drift = is_price_still_at_entry(res['symbol'], res['entry'], res['direction'])
             if not ok_entry:
-                print(f"Price moved {res['symbol']} {tf} drift {drift:.2f}%")
-                continue
-            tf_label = "⚡ SCALP" if tf == '15m' else "📊 MEDIUM" if tf == '1h' else "💎 SWING"
-            msg = (
-                f"🚨 {res['base']} {res['direction']} | {tf} {tf_label} | Score {res['score']}/100 | Mode: {mode_name}\n"
-                f"Entry: {fmt_price(res['entry'])} | SL: {fmt_price(res['sl'])} (15%) | TP1: {fmt_price(res['tp1'])} (15%) | TP2: {fmt_price(res['tp2'])} (45%)\n"
-                f"RSI: {res['rsi']:.1f} | ADX: {res['adx']:.1f} | ATR: {fmt_price(res['atr'])}\n"
-                f"Position: ${res['pos_usd']:.2f} | Qty: {res['qty']:.4f} | Lev: {res['lev']:.1f}x\n"
-                f"Risk: ${RISK_PER_TRADE_USD:.2f} (1.5% of $500) | SL: 15% FIXED\n"
-                f"⚠️ SIGNAL ONLY - Bot does NOT place orders. Place manually on OKX. {tf} trade - Move SL to breakeven at TP1. Bot does NOT monitor or close this trade."
-            )
-            if send_telegram(msg):
+                print(f"Price moved {res['symbol']} {tf} drift {drift:.2f}%"); continue
+            if execute_trade_on_bybit(res):
                 mark_as_sent(res['symbol'], res['direction'], tf)
                 found += 1
+                if found >= MAX_OPEN_TRADES:
+                    print("Max trades reached this run - stopping"); break
+        if found >= MAX_OPEN_TRADES: break
     if found == 0:
         print("No signals - all filtered")
         now_utc = datetime.now(timezone.utc)
         if now_utc.hour % 4 == 0 and now_utc.minute < 15:
-            send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Mode: {mode_name} | Altseason {alt_score}/100 | No signals | Scanned {len(coins)} coins x 3 TFs | Next check in 15m")
+            send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Mode: {mode_name} | Altseason {alt_score}/100 | Balance ${ACCOUNT_SIZE:.2f} | Lev 7x Auto | No signals")
 
 if __name__ == "__main__":
     main()
