@@ -49,7 +49,7 @@ RISK_PER_TRADE_PCT = 1.5
 RISK_PER_TRADE_USD = ACCOUNT_SIZE * (RISK_PER_TRADE_PCT / 100)  # $7.50
 SL_PCT = 0.15
 TP1_PCT = 0.15
-TP2_PCT = 0.45  # Increased to 45% for bigger rebound
+TP2_PCT = 0.45
 TRAILING_ATR_MULT = 2.0
 TIMEFRAMES = ['15m', '1h', '4h']
 
@@ -64,6 +64,24 @@ def calc_position_size(entry_price, sl_price, risk_usd=RISK_PER_TRADE_USD):
     if pos_usd > max_pos:
         pos_usd = max_pos
     return pos_usd, pos_usd / entry_price, max(1, pos_usd / ACCOUNT_SIZE)
+
+# --- PRICE FORMAT FIX - For tiny coins like NEIRO, SHIB, PEPE ---
+def fmt_price(p):
+    if p == 0 or p is None:
+        return "0"
+    if p >= 1:
+        return f"{p:.4f}"
+    if p >= 0.1:
+        return f"{p:.5f}"
+    if p >= 0.01:
+        return f"{p:.6f}"
+    if p >= 0.001:
+        return f"{p:.7f}"
+    if p >= 0.0001:
+        return f"{p:.8f}"
+    if p >= 0.00001:
+        return f"{p:.9f}"
+    return f"{p:.10f}"
 
 # --- COOLDOWN - PER TIMEFRAME ---
 COOLDOWN_FILE = "cooldown.json"
@@ -255,7 +273,6 @@ def get_top_coins(limit=80):
             base = m.get('base')
             if base in EXCLUDE_BASES or base == 'BTC':
                 continue
-            # FIX 1: OKX quoteVolume is often 0/None, fallback to info volCcy24h
             vol = t.get('quoteVolume') or 0
             if not vol or vol == 0:
                 try:
@@ -379,8 +396,6 @@ def main():
             if now_utc.hour % 4 == 0 and now_utc.minute < 15:
                 send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Mode: NORMAL | Altseason {alt_score}/100 | Choppy - skipped | Next check in 15m")
             return
-    # FIX 2: BTC AUTO - Only skip if BTC really dumping or volatile
-    # Flat BEARISH like -0.17% will NOT block in Altseason mode
     if abs(btc_change) > 5:
         print(f"BTC volatile {btc_change:.2f}% - skipping (Both Modes)")
         return
@@ -418,8 +433,8 @@ def main():
             tf_label = "⚡ SCALP" if tf == '15m' else "📊 MEDIUM" if tf == '1h' else "💎 SWING"
             msg = (
                 f"🚨 {res['base']} {res['direction']} | {tf} {tf_label} | Score {res['score']}/100 | Mode: {mode_name}\n"
-                f"Entry: {res['entry']:.4f} | SL: {res['sl']:.4f} (15%) | TP1: {res['tp1']:.4f} (15%) | TP2: {res['tp2']:.4f} (45%)\n"
-                f"RSI: {res['rsi']:.1f} | ADX: {res['adx']:.1f} | ATR: {res['atr']:.4f}\n"
+                f"Entry: {fmt_price(res['entry'])} | SL: {fmt_price(res['sl'])} (15%) | TP1: {fmt_price(res['tp1'])} (15%) | TP2: {fmt_price(res['tp2'])} (45%)\n"
+                f"RSI: {res['rsi']:.1f} | ADX: {res['adx']:.1f} | ATR: {fmt_price(res['atr'])}\n"
                 f"Position: ${res['pos_usd']:.2f} | Qty: {res['qty']:.4f} | Lev: {res['lev']:.1f}x\n"
                 f"Risk: ${RISK_PER_TRADE_USD:.2f} (1.5% of $500) | SL: 15% FIXED\n"
                 f"⚠️ SIGNAL ONLY - Bot does NOT place orders. Place manually on OKX. {tf} trade - Move SL to breakeven at TP1. Bot does NOT monitor or close this trade."
