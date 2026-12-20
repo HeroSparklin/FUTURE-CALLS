@@ -255,8 +255,14 @@ def get_top_coins(limit=80):
             base = m.get('base')
             if base in EXCLUDE_BASES or base == 'BTC':
                 continue
+            # FIX 1: OKX quoteVolume is often 0/None, fallback to info volCcy24h
             vol = t.get('quoteVolume') or 0
-            if vol < 1500000:
+            if not vol or vol == 0:
+                try:
+                    vol = float(t.get('info', {}).get('volCcy24h', 0) or 0)
+                except:
+                    vol = 0
+            if not vol or vol < 1500000:
                 continue
             scored.append((base, vol))
         scored.sort(key=lambda x: x[1], reverse=True)
@@ -312,6 +318,7 @@ def analyze_coin(base, timeframe='15m', alt_mode=False):
             return None
         score = 0
         direction = None
+        # ENTRY - INTACT, NOT TAMPERED
         if c['close'] > c['ema7'] > c['ema25'] and c['macd'] > c['macd_signal']:
             direction = "LONG"
             score += 40
@@ -372,9 +379,16 @@ def main():
             if now_utc.hour % 4 == 0 and now_utc.minute < 15:
                 send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Mode: NORMAL | Altseason {alt_score}/100 | Choppy - skipped | Next check in 15m")
             return
-    if btc_trend == "BEARISH" or abs(btc_change) > 5:
-        print(f"BTC {btc_trend} / volatile {btc_change:.2f}% - skipping (Both Modes)")
+    # FIX 2: BTC AUTO - Only skip if BTC really dumping or volatile
+    # Flat BEARISH like -0.17% will NOT block in Altseason mode
+    if abs(btc_change) > 5:
+        print(f"BTC volatile {btc_change:.2f}% - skipping (Both Modes)")
         return
+    if btc_trend == "BEARISH" and btc_change < -2.0 and not alt_mode:
+        print(f"BTC BEARISH dumping {btc_change:.2f}% - skipping (Normal Mode)")
+        return
+    if btc_trend == "BEARISH" and btc_change < -2.0 and alt_mode:
+        print(f"BTC BEARISH dumping {btc_change:.2f}% but Altseason Mode - still scanning, BTC dump is not extreme")
     print(f"BTC OK - Not choppy OR Altseason Mode - Trend {btc_trend}")
     coins = get_top_coins(80)
     new_listings = get_new_listings_48h()
