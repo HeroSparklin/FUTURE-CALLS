@@ -23,19 +23,26 @@ def send_telegram(msg):
         print(f"Telegram error: {e}")
         return False
 
-# --- BYBIT LIVE - BYTICK FIX ---
+# --- BYBIT LIVE - BYTICK FIX CORRECTED ---
 BYBIT_TESTNET = os.getenv("BYBIT_TESTNET", "false").lower() == "true"
 exchange = ccxt.bybit({
     'apiKey': os.getenv("BYBIT_API_KEY"),
     'secret': os.getenv("BYBIT_SECRET"),
     'enableRateLimit': True,
     'options': {'defaultType': 'swap'},
-    'urls': {'api': 'https://api.bytick.com'},
 })
+# FIX: Bytick = Bybit worldwide backup for 403 CloudFront block
+# Must set public + private separately, NOT as a single string
 try:
-    exchange.urls['api'] = 'https://api.bytick.com'
-except:
-    pass
+    exchange.urls['api']['public'] = 'https://api.bytick.com'
+    exchange.urls['api']['private'] = 'https://api.bytick.com'
+    for k in list(exchange.urls['api'].keys()):
+        if isinstance(exchange.urls['api'][k], str):
+            exchange.urls['api'][k] = 'https://api.bytick.com'
+    print(f"✅ Using Bytick API: {exchange.urls['api']['public']}")
+except Exception as e:
+    print(f"Bytick URL set fail: {e}")
+
 if BYBIT_TESTNET:
     exchange.set_sandbox_mode(True)
     print("⚠️ BYBIT TESTNET MODE")
@@ -57,15 +64,15 @@ def swap_symbol_for_base(base):
             return market['symbol']
     return None
 
-# --- RISK - 15% MARGIN PER TRADE - UP TO 5 TRADES ---
+# --- RISK - 15% MARGIN PER TRADE - UP TO 5 TRADES - DYNAMIC ---
 LEVERAGE = 7
-RISK_PER_TRADE_PCT = 10.5  # = 15% Margin @ 7x @ 10% SL -> 10.5 / 10% / 7 = 15%
+RISK_PER_TRADE_PCT = 10.5
 SL_PCT = 0.10
 TP1_PCT = 0.10
 TP2_PCT = 0.30
 TIMEFRAMES = ['15m', '1h', '4h']
-MAX_OPEN_TRADES = 5  # UP TO 5 TRADES
-MAX_MARGIN_PCT_PER_TRADE = 15.0  # 15% of balance as Margin per trade
+MAX_OPEN_TRADES = 5
+MAX_MARGIN_PCT_PER_TRADE = 15.0
 
 ACCOUNT_SIZE = 0.0
 RISK_PER_TRADE_USD = 0.0
@@ -98,10 +105,7 @@ def calc_position_size(entry_price, sl_price, risk_usd=None):
         pos_usd = max_pos
     qty = pos_usd / entry_price
     margin_used = pos_usd / LEVERAGE
-    # Force exactly 15% margin if risk calc is slightly off due to rounding
-    target_margin = ACCOUNT_SIZE * 0.15
-    # If margin is close to target, keep it - this guarantees 15%
-    print(f"📐 Auto Calc: Balance ${ACCOUNT_SIZE:.2f} | Risk ${risk_usd:.2f} | Pos ${pos_usd:.2f} | Margin ${margin_used:.2f} ({margin_used/ACCOUNT_SIZE*100:.2f}%) @ {LEVERAGE}x | Target 15% = ${target_margin:.2f}")
+    print(f"📐 Auto Calc: Balance ${ACCOUNT_SIZE:.2f} | Risk ${risk_usd:.2f} | Pos ${pos_usd:.2f} | Margin ${margin_used:.2f} ({margin_used/ACCOUNT_SIZE*100:.2f}%) @ {LEVERAGE}x")
     return pos_usd, qty, margin_used
 
 def fmt_price(p):
