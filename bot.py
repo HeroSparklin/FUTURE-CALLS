@@ -31,8 +31,6 @@ exchange = ccxt.bybit({
     'enableRateLimit': True,
     'options': {'defaultType': 'swap'},
 })
-# FIX: Bytick = Bybit worldwide backup for 403 CloudFront block
-# Must set public + private separately, NOT as a single string
 try:
     exchange.urls['api']['public'] = 'https://api.bytick.com'
     exchange.urls['api']['private'] = 'https://api.bytick.com'
@@ -47,7 +45,7 @@ if BYBIT_TESTNET:
     exchange.set_sandbox_mode(True)
     print("⚠️ BYBIT TESTNET MODE")
 else:
-    print("🔴 BYBIT LIVE MODE - 7x AUTOMATIC - 15% MARGIN x 5 TRADES - via api.bytick.com")
+    print("🔴 BYBIT LIVE MODE - 7x AUTOMATIC - ATR TP/SL - via api.bytick.com")
 
 try:
     MARKETS = exchange.load_markets()
@@ -64,12 +62,10 @@ def swap_symbol_for_base(base):
             return market['symbol']
     return None
 
-# --- RISK - 15% MARGIN PER TRADE - UP TO 5 TRADES - DYNAMIC ---
+# --- RISK - NEW ATR TP/SL LOGIC ---
 LEVERAGE = 7
-RISK_PER_TRADE_PCT = 10.5
-SL_PCT = 0.10
-TP1_PCT = 0.10
-TP2_PCT = 0.30
+RISK_PER_TRADE_PCT = 2.0  # CHANGED from 10.5 - needed for ATR SL
+# SL_PCT / TP1_PCT / TP2_PCT REMOVED - now ATR based
 TIMEFRAMES = ['15m', '1h', '4h']
 MAX_OPEN_TRADES = 5
 MAX_MARGIN_PCT_PER_TRADE = 15.0
@@ -300,15 +296,37 @@ def analyze_coin(base, timeframe='15m', alt_mode=False):
         if direction == "LONG" and c['close'] > c['ema99']: score += 10
         if direction == "SHORT" and c['close'] < c['ema99']: score += 10
         if score < 80: return None
-        entry = float(c['close']); atr = float(c['atr']) if not pd.isna(c['atr']) else entry * 0.005
+
+        # ===== NEW ATR TP/SL LOGIC =====
+        entry = float(c['close'])
+        atr = float(c['atr']) if not pd.isna(c['atr']) and c['atr'] > 0 else entry * 0.005
+
+        if timeframe == '15m':
+            sl_dist = max(min(atr * 1.5, entry * 0.018), entry * 0.008)  # 0.8% to 1.8%
+        elif timeframe == '1h':
+            sl_dist = max(min(atr * 1.5, entry * 0.030), entry * 0.012)  # 1.2% to 3.0%
+        else:  # 4h
+            sl_dist = max(min(atr * 1.5, entry * 0.045), entry * 0.020)  # 2.0% to 4.5%
+
         if direction == "LONG":
-            sl = entry * (1 - SL_PCT); tp1 = entry * (1 + TP1_PCT); tp2 = entry * (1 + TP2_PCT)
+            sl = entry - sl_dist
+            tp1 = entry + (sl_dist * 1.5)  # 1.5R
+            tp2 = entry + (sl_dist * 3.0)  # 3R
         else:
-            sl = entry * (1 + SL_PCT); tp1 = entry * (1 - TP1_PCT); tp2 = entry * (1 - TP2_PCT)
+            sl = entry + sl_dist
+            tp1 = entry - (sl_dist * 1.5)
+            tp2 = entry - (sl_dist * 3.0)
+
+        sl_pct = sl_dist / entry * 100
+        tp1_pct = sl_pct * 1.5
+        tp2_pct = sl_pct * 3.0
+        # ===== END NEW LOGIC =====
+
         pos_usd, qty, margin_used = calc_position_size(entry, sl)
         if pos_usd <= 0 or margin_used <= 0: return None
         return {"symbol": symbol, "base": base, "timeframe": timeframe, "direction": direction, "score": score,
                 "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
+                "sl_pct": sl_pct, "tp1_pct": tp1_pct, "tp2_pct": tp2_pct,
                 "rsi": float(c['rsi']), "adx": float(c['adx']), "atr": atr,
                 "pos_usd": pos_usd, "qty": qty, "margin_used": margin_used}
     except Exception as e:
@@ -361,7 +379,7 @@ def execute_trade_on_bybit(res):
     try:
         qty = res['qty']
         order = exchange.create_order(symbol, 'market', side, qty)
-        print(f"✅ ORDER PLACED {symbol} {side} qty {qty} id {order.get('id')} Margin ${res['margin_used']:.2f} (15%)")
+        print(f"✅ ORDER PLACED {symbol} {side} qty {qty} id {order.get('id')} Margin ${res['margin_used']:.2f}")
         opposite = 'sell' if side == 'buy' else 'buy'
         half_qty = qty / 2
         try:
@@ -375,11 +393,11 @@ def execute_trade_on_bybit(res):
             exchange.create_order(symbol, 'limit', opposite, half_qty, res['tp2'], params={'takeProfitPrice': res['tp2'], 'reduceOnly': True, 'timeInForce': 'GTC'})
         except: pass
         msg = (
-            f"🤖 AUTO TRADE - BYBIT LIVE - 7x - 15% MARGIN\n"
+            f"🤖 AUTO TRADE - BYBIT LIVE - 7x - ATR TP/SL\n"
             f"🚨 {res['base']} {direction} | {res['timeframe']} | Score {res['score']}/100\n"
-            f"Entry: {fmt_price(res['entry'])} | SL: {fmt_price(res['sl'])} (10%) | TP1: {fmt_price(res['tp1'])} (10%) | TP2: {fmt_price(res['tp2'])} (30%)\n"
-            f"Balance: ${ACCOUNT_SIZE:.2f} | Position: ${res['pos_usd']:.2f} | Margin: ${res['margin_used']:.2f} (15%) | Lev: 7x\n"
-            f"Risk: ${RISK_PER_TRADE_USD:.2f} (10.5%) | Open: {open_count+1}/5 | Order: {order.get('id')}"
+            f"Entry: {fmt_price(res['entry'])} | SL: {fmt_price(res['sl'])} ({res['sl_pct']:.2f}%) | TP1: {fmt_price(res['tp1'])} ({res['tp1_pct']:.2f}%) | TP2: {fmt_price(res['tp2'])} ({res['tp2_pct']:.2f}%)\n"
+            f"Balance: ${ACCOUNT_SIZE:.2f} | Position: ${res['pos_usd']:.2f} | Margin: ${res['margin_used']:.2f} | Lev: 7x\n"
+            f"Risk: ${RISK_PER_TRADE_USD:.2f} (2%) | Open: {open_count+1}/5 | Order: {order.get('id')}"
         )
         send_telegram(msg)
         return True
@@ -390,18 +408,19 @@ def execute_trade_on_bybit(res):
 
 def main():
     global ACCOUNT_SIZE, RISK_PER_TRADE_USD
-    print(f"Bot started - LIVE - 7x - 15% Margin x 5 Trades")
+    print(f"Bot started - LIVE - 7x - ATR TP/SL x 5 Trades")
     if not os.getenv("BYBIT_API_KEY") or not os.getenv("BYBIT_SECRET"):
         print("❌ BYBIT keys missing"); return
     ACCOUNT_SIZE = get_account_balance()
     if ACCOUNT_SIZE <= 0:
         print("❌ Cannot get real balance - STOPPING"); return
     RISK_PER_TRADE_USD = ACCOUNT_SIZE * (RISK_PER_TRADE_PCT / 100)
-    print(f"📐 DYNAMIC: Balance ${ACCOUNT_SIZE:.2f} | Risk 10.5% = ${RISK_PER_TRADE_USD:.2f} | Position ${RISK_PER_TRADE_USD / SL_PCT:.2f} | Margin ${RISK_PER_TRADE_USD / SL_PCT / LEVERAGE:.2f} (15%) | Lev 7x | Max 5 Trades")
+    print(f"📐 DYNAMIC: Balance ${ACCOUNT_SIZE:.2f} | Risk 2% = ${RISK_PER_TRADE_USD:.2f} | Max Margin 15% | Lev 7x | Max 5 Trades")
     btc_trend, btc_choppy, btc_change = get_btc_trend()
     alt_score, btc_dom, total3_7d, eth_btc_7d, eth_btc_30d, breadth, confirmed = get_alt_season_status()
     alt_mode = alt_score >= 65
     mode_name = "ALTSEASON MODE" if alt_mode else "NORMAL MODE"
+    print(f"Mode: {mode_name} | Alt Score: {alt_score} | BTC: {btc_trend} {btc_change:.2f}%")
     if not alt_mode and btc_choppy:
         print("BTC choppy - skipping"); return
     if abs(btc_change) > 5:
@@ -429,7 +448,7 @@ def main():
         print("No signals")
         now_utc = datetime.now(timezone.utc)
         if now_utc.hour % 4 == 0 and now_utc.minute < 15:
-            send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Balance ${ACCOUNT_SIZE:.2f} | 15% Margin x 5 | No signals")
+            send_telegram(f"✅ Bot alive - {now_utc.strftime('%H:%M UTC')} | BTC: {btc_trend} | Balance ${ACCOUNT_SIZE:.2f} | ATR TP/SL | No signals")
 
 if __name__ == "__main__":
     main()
