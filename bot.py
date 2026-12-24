@@ -64,8 +64,7 @@ def swap_symbol_for_base(base):
 
 # --- RISK - NEW ATR TP/SL LOGIC ---
 LEVERAGE = 7
-RISK_PER_TRADE_PCT = 2.0  # CHANGED from 10.5 - needed for ATR SL
-# SL_PCT / TP1_PCT / TP2_PCT REMOVED - now ATR based
+RISK_PER_TRADE_PCT = 2.0
 TIMEFRAMES = ['15m', '1h', '4h']
 MAX_OPEN_TRADES = 5
 MAX_MARGIN_PCT_PER_TRADE = 15.0
@@ -296,32 +295,25 @@ def analyze_coin(base, timeframe='15m', alt_mode=False):
         if direction == "LONG" and c['close'] > c['ema99']: score += 10
         if direction == "SHORT" and c['close'] < c['ema99']: score += 10
         if score < 80: return None
-
-        # ===== NEW ATR TP/SL LOGIC =====
         entry = float(c['close'])
         atr = float(c['atr']) if not pd.isna(c['atr']) and c['atr'] > 0 else entry * 0.005
-
         if timeframe == '15m':
-            sl_dist = max(min(atr * 1.5, entry * 0.018), entry * 0.008)  # 0.8% to 1.8%
+            sl_dist = max(min(atr * 1.5, entry * 0.018), entry * 0.008)
         elif timeframe == '1h':
-            sl_dist = max(min(atr * 1.5, entry * 0.030), entry * 0.012)  # 1.2% to 3.0%
-        else:  # 4h
-            sl_dist = max(min(atr * 1.5, entry * 0.045), entry * 0.020)  # 2.0% to 4.5%
-
+            sl_dist = max(min(atr * 1.5, entry * 0.030), entry * 0.012)
+        else:
+            sl_dist = max(min(atr * 1.5, entry * 0.045), entry * 0.020)
         if direction == "LONG":
             sl = entry - sl_dist
-            tp1 = entry + (sl_dist * 1.5)  # 1.5R
-            tp2 = entry + (sl_dist * 3.0)  # 3R
+            tp1 = entry + (sl_dist * 1.5)
+            tp2 = entry + (sl_dist * 3.0)
         else:
             sl = entry + sl_dist
             tp1 = entry - (sl_dist * 1.5)
             tp2 = entry - (sl_dist * 3.0)
-
         sl_pct = sl_dist / entry * 100
         tp1_pct = sl_pct * 1.5
         tp2_pct = sl_pct * 3.0
-        # ===== END NEW LOGIC =====
-
         pos_usd, qty, margin_used = calc_position_size(entry, sl)
         if pos_usd <= 0 or margin_used <= 0: return None
         return {"symbol": symbol, "base": base, "timeframe": timeframe, "direction": direction, "score": score,
@@ -344,14 +336,24 @@ def ensure_leverage_7x(symbol):
     try:
         try:
             exchange.set_margin_mode('isolated', symbol, params={'category': 'linear'})
-        except: pass
+        except Exception as e:
+            if 'not modified' not in str(e).lower() and '110043' not in str(e):
+                print(f"Margin mode note {symbol}: {e}")
         try:
             exchange.set_leverage(LEVERAGE, symbol, params={'category': 'linear', 'buyLeverage': str(LEVERAGE), 'sellLeverage': str(LEVERAGE)})
             print(f"✅ {symbol} Leverage -> {LEVERAGE}x FORCED")
-        except:
+            return True
+        except Exception as e:
+            if 'not modified' in str(e).lower() or '110043' in str(e):
+                print(f"✅ {symbol} Leverage already {LEVERAGE}x")
+                return True
             exchange.set_leverage(LEVERAGE, symbol)
-        return True
+            print(f"✅ {symbol} Leverage -> {LEVERAGE}x")
+            return True
     except Exception as e:
+        if 'not modified' in str(e).lower() or '110043' in str(e):
+            print(f"✅ {symbol} Leverage already {LEVERAGE}x")
+            return True
         print(f"❌ Leverage 7x FAILED {symbol}: {e}"); return False
 
 def execute_trade_on_bybit(res):
