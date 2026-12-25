@@ -356,6 +356,23 @@ def ensure_leverage_7x(symbol):
             return True
         print(f"❌ Leverage 7x FAILED {symbol}: {e}"); return False
 
+def set_position_tp_sl(symbol, sl, tp):
+    market = MARKETS[symbol]
+    result = exchange.private_post_v5_position_trading_stop({
+        'category': 'linear',
+        'symbol': market['id'],
+        'stopLoss': str(exchange.price_to_precision(symbol, sl)),
+        'takeProfit': str(exchange.price_to_precision(symbol, tp)),
+        'slTriggerBy': 'LastPrice',
+        'tpTriggerBy': 'LastPrice',
+        'tpslMode': 'Full',
+        'positionIdx': 0,
+    })
+    print(f"TP/SL response {symbol}: {result}")
+    if isinstance(result, dict) and result.get('retCode') not in (0, '0', None):
+        raise Exception(f"Bybit TP/SL rejected: {result}")
+    return result
+
 def execute_trade_on_bybit(res):
     symbol = res['symbol']; direction = res['direction']
     side = 'buy' if direction == 'LONG' else 'sell'
@@ -379,23 +396,32 @@ def execute_trade_on_bybit(res):
         send_telegram(f"❌ {res['base']} {direction} BLOCKED - Could not set 7x.")
         return False
     try:
-        qty = res['qty']
+        qty = float(exchange.amount_to_precision(symbol, res['qty']))
         order = exchange.create_order(symbol, 'market', side, qty)
         print(f"✅ ORDER PLACED {symbol} {side} qty {qty} id {order.get('id')} Margin ${res['margin_used']:.2f}")
         opposite = 'sell' if side == 'buy' else 'buy'
-        half_qty = qty / 2
+        half_qty = float(exchange.amount_to_precision(symbol, qty / 2))
+        time.sleep(1)
         try:
-            exchange.create_order(symbol, 'market', opposite, qty, params={'stopLossPrice': res['sl'], 'reduceOnly': True, 'triggerBy': 'LastPrice'})
+            set_position_tp_sl(symbol, res['sl'], res['tp2'])
+            print(f"✅ TP/SL SET {symbol} SL {res['sl']} TP {res['tp2']}")
         except Exception as e:
-            send_telegram(f"⚠️ {res['base']} {direction} ENTRY DONE but SL FAILED: {e} - CLOSE MANUALLY!")
+            print(f"❌ TP/SL FAILED {symbol}: {e} - CLOSING POSITION")
+            try:
+                exchange.create_order(symbol, 'market', opposite, qty, params={'reduceOnly': True})
+                print(f"✅ Emergency close done {symbol}")
+            except Exception as e2:
+                print(f"❌ EMERGENCY CLOSE FAILED {symbol}: {e2}")
+            send_telegram(f"❌ {res['base']} {direction} TP/SL FAILED, emergency close attempted: {e}")
+            return False
         try:
-            exchange.create_order(symbol, 'limit', opposite, half_qty, res['tp1'], params={'takeProfitPrice': res['tp1'], 'reduceOnly': True, 'timeInForce': 'GTC'})
-        except: pass
-        try:
-            exchange.create_order(symbol, 'limit', opposite, half_qty, res['tp2'], params={'takeProfitPrice': res['tp2'], 'reduceOnly': True, 'timeInForce': 'GTC'})
-        except: pass
+            tp1_price = float(exchange.price_to_precision(symbol, res['tp1']))
+            exchange.create_order(symbol, 'limit', opposite, half_qty, tp1_price, params={'reduceOnly': True, 'timeInForce': 'GTC'})
+            print(f"✅ TP1 limit set {symbol} {half_qty} @ {tp1_price}")
+        except Exception as e:
+            print(f"TP1 limit failed {symbol}: {e}")
         msg = (
-            f"🤖 AUTO TRADE - BYBIT LIVE - 7x - ATR TP/SL\n"
+            f"🤖 AUTO TRADE - BYBIT LIVE - 7x - ATR TP/SL SET ✅\n"
             f"🚨 {res['base']} {direction} | {res['timeframe']} | Score {res['score']}/100\n"
             f"Entry: {fmt_price(res['entry'])} | SL: {fmt_price(res['sl'])} ({res['sl_pct']:.2f}%) | TP1: {fmt_price(res['tp1'])} ({res['tp1_pct']:.2f}%) | TP2: {fmt_price(res['tp2'])} ({res['tp2_pct']:.2f}%)\n"
             f"Balance: ${ACCOUNT_SIZE:.2f} | Position: ${res['pos_usd']:.2f} | Margin: ${res['margin_used']:.2f} | Lev: 7x\n"
