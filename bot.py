@@ -179,16 +179,30 @@ def calc_indicators(df):
         df['adx'] = dx.ewm(alpha=1/14, adjust=False).mean()
         df['plus_di'] = plus_di; df['minus_di'] = minus_di
         return df
-    except: return None
-
-def get_ohlcv(symbol, timeframe='15m', limit=250):
-    try:
-        ohlcv = exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
-        df = pd.DataFrame(ohlcv, columns=['timestamp','open','high','low','close','volume'])
-        df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
-        return df
     except Exception as e:
-        print(f"OHLCV fail {symbol} {timeframe}: {e}"); return None
+        print(f"calc_indicators fail: {e}")
+        return None
+
+def get_ohlcv(symbol, timeframe='15m', limit=250, retries=1):
+    if not symbol:
+        print("OHLCV fail: symbol is None")
+        return None
+    for attempt in range(retries):
+        try:
+            ohlcv = exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+            if not ohlcv or len(ohlcv) < 50:
+                print(f"OHLCV too few {symbol} {timeframe}: {len(ohlcv) if ohlcv else 0}")
+                if attempt < retries - 1:
+                    time.sleep(2)
+                continue
+            df = pd.DataFrame(ohlcv, columns=['timestamp','open','high','low','close','volume'])
+            df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+            return df
+        except Exception as e:
+            print(f"OHLCV fail {symbol} {timeframe} attempt {attempt+1}/{retries}: {e}")
+            if attempt < retries - 1:
+                time.sleep(3)
+    return None
 
 def check_orderbook(symbol, max_spread_pct=0.15):
     try:
@@ -201,21 +215,35 @@ def check_orderbook(symbol, max_spread_pct=0.15):
 
 def get_btc_trend():
     try:
-        sym = swap_symbol_for_base('BTC'); df = get_ohlcv(sym, '15m', 100)
-        if df is None: return "UNKNOWN", False, 0
+        sym = swap_symbol_for_base('BTC') or 'BTC/USDT:USDT'
+        print(f"BTC symbol: {sym}")
+        df = get_ohlcv(sym, '15m', 250, retries=3)
+        if df is None:
+            print("BTC UNKNOWN: OHLCV returned None after retries")
+            return "UNKNOWN", False, 0
         df = calc_indicators(df)
-        if df is None: return "UNKNOWN", False, 0
+        if df is None:
+            print("BTC UNKNOWN: calc_indicators returned None")
+            return "UNKNOWN", False, 0
         last = df.iloc[-1]
+        if pd.isna(last['ema7']) or pd.isna(last['ema25']) or pd.isna(last['close']):
+            print("BTC UNKNOWN: EMA or close is NaN")
+            return "UNKNOWN", False, 0
         change = ((last['close'] - df.iloc[-24]['close']) / df.iloc[-24]['close'] * 100) if len(df) >= 24 else 0
         choppy = abs(last['ema7'] - last['ema25']) / last['close'] * 100 < 0.08
         trend = "BULLISH" if last['close'] > last['ema25'] and last['ema7'] > last['ema25'] else "BEARISH" if last['close'] < last['ema25'] else "RANGE"
+        print(f"BTC trend OK: {trend} price={last['close']} ema7={last['ema7']:.2f} ema25={last['ema25']:.2f} change6h={change:.2f}% choppy={choppy}")
         return trend, choppy, change
-    except: return "UNKNOWN", False, 0
+    except Exception as e:
+        print(f"BTC UNKNOWN exception: {e}")
+        return "UNKNOWN", False, 0
 
 def get_alt_season_status():
     try:
-        btc_sym = swap_symbol_for_base('BTC'); btc_df = get_ohlcv(btc_sym, '1d', 35)
-        eth_sym = swap_symbol_for_base('ETH'); eth_df = get_ohlcv(eth_sym, '1d', 35)
+        btc_sym = swap_symbol_for_base('BTC') or 'BTC/USDT:USDT'
+        btc_df = get_ohlcv(btc_sym, '1d', 35, retries=3)
+        eth_sym = swap_symbol_for_base('ETH') or 'ETH/USDT:USDT'
+        eth_df = get_ohlcv(eth_sym, '1d', 35, retries=3)
         if btc_df is None or eth_df is None: return 45, 53.0, None, None, None, 72.0, False
         btc_7d = (btc_df.iloc[-1]['close'] - btc_df.iloc[-8]['close']) / btc_df.iloc[-8]['close'] * 100
         eth_7d = (eth_df.iloc[-1]['close'] - eth_df.iloc[-8]['close']) / eth_df.iloc[-8]['close'] * 100
@@ -445,6 +473,10 @@ def main():
     RISK_PER_TRADE_USD = ACCOUNT_SIZE * (RISK_PER_TRADE_PCT / 100)
     print(f"📐 DYNAMIC: Balance ${ACCOUNT_SIZE:.2f} | Risk 2% = ${RISK_PER_TRADE_USD:.2f} | Max Margin 15% | Lev 7x | Max 5 Trades")
     btc_trend, btc_choppy, btc_change = get_btc_trend()
+    if btc_trend == "UNKNOWN":
+        print("BTC UNKNOWN - skipping run for safety")
+        send_telegram(f"⚠️ Bot skipped run - BTC trend UNKNOWN | Balance ${ACCOUNT_SIZE:.2f}")
+        return
     alt_score, btc_dom, total3_7d, eth_btc_7d, eth_btc_30d, breadth, confirmed = get_alt_season_status()
     alt_mode = alt_score >= 65
     mode_name = "ALTSEASON MODE" if alt_mode else "NORMAL MODE"
