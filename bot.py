@@ -190,7 +190,7 @@ def get_ohlcv(symbol, timeframe='15m', limit=250, retries=1):
     for attempt in range(retries):
         try:
             ohlcv = exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
-            if not ohlcv or len(ohlcv) < 50:
+            if not ohlcv or len(ohlcv) < min(50, limit):
                 print(f"OHLCV too few {symbol} {timeframe}: {len(ohlcv) if ohlcv else 0}")
                 if attempt < retries - 1:
                     time.sleep(2)
@@ -270,6 +270,7 @@ def get_alt_season_status():
         if breadth > 70: score += 15
         if btc_7d > -2: score += 10
         confirmed = score >= 75
+        print(f"Altseason OK: score={score} eth_btc_7d={eth_btc_7d:.2f}% eth_btc_30d={eth_btc_30d:.2f}% breadth={breadth:.1f}%")
         return score, 53.37, None, eth_btc_7d, eth_btc_30d, breadth, confirmed
     except Exception as e:
         print(f"altseason fail: {e}"); return 45, 53.0, None, None, None, 72.0, False
